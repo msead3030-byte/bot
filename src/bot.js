@@ -1477,24 +1477,23 @@ async function handleStateMessage(api, store, superAdmins, chatId, from, state, 
 
   if (state.state === "auto_topup_amount_instapay") {
     const amount = parseMoneyToPiasters(text);
-    const instapayReceiver = String(process.env.AUTO_TOPUP_INSTAPAY_RECEIVER || process.env.AUTO_TOPUP_WALLET_RECEIVER || "01000000000").trim();
+    const instapayReceiver = String(process.env.AUTO_TOPUP_WALLET_RECEIVER || process.env.AUTO_TOPUP_INSTAPAY_RECEIVER || "01000000000").trim();
     const topup = store.createAutoTopup(userId, amount, "instapay", instapayReceiver);
     store.setState(userId, "auto_topup_sender_name", { topupId: topup.id });
     const lines = [
       `💵 المبلغ المطلوب تحويله بالضبط: **${formatMoney(topup.amount_piasters)}**`,
-      `⚡ عنوان / رقم إنستاباي (InstaPay): \`${instapayReceiver}\``,
+      `📱 رقم المحفظة للتحويل عبر إنستاباي: \`${instapayReceiver}\``,
       "",
-      "📌 خطوات إتمام الشحن والتأكيد بالاسم أو الرقم:",
-      "1. افتح تطبيق إنستاباي وحوّل المبلغ المحدد أعلاه للعنوان المذكور.",
-      "2. بعد التحويل، **أرسل اسمك في إنستاباي أو رقم الهاتف المحول منه** هنا في المحادثة مباشرة.",
-      "3. سيقوم البوت بمطابقة الإشعار وإضافة رصيدك فوراً في ثوانٍ.",
+      "📌 خطوات إتمام الشحن والتأكيد بالاسم:",
+      `1. افتح تطبيق إنستاباي وحوّل المبلغ المحدد أعلاه إلى رقم المحفظة \`${instapayReceiver}\`.`,
+      "2. بعد التحويل، **أرسل اسم حسابك المسجل في إنستاباي** (ثنائي أو ثلاثي) هنا في المحادثة مباشرة.",
+      "3. سيقوم البوت بمطابقة الاسم والمبلغ وإضافة رصيدك فوراً في ثوانٍ.",
     ];
-    await api.sendMessage(chatId, panel("⚡ شحن رصيد فوري عبر إنستاباي", lines), {
+    await api.sendMessage(chatId, panel("⚡ شحن رصيد فوري عبر إنستاباي (للمحفظة)", lines), {
       parse_mode: "Markdown",
       reply_markup: {
         inline_keyboard: [
           [{ text: "✅ تم التحويل - تأكيد بالاسم", callback_data: `auto_topup_confirm_name:${topup.id}` }],
-          [{ text: "📱 التأكيد برقم إنستاباي المحوّل منه", callback_data: `auto_topup_confirm_instapay_phone:${topup.id}` }],
           [{ text: "❌ إلغاء", callback_data: "flow:cancel" }],
         ],
       },
@@ -1648,17 +1647,16 @@ async function handleStateMessage(api, store, superAdmins, chatId, from, state, 
       // Not found yet
       const lines = [
         `المبلغ المطلوب: ${formatMoney(result.topup.amount_piasters)}`,
-        `البيان المدخل: ${cleanSender}`,
+        `الاسم المدخل: ${cleanSender}`,
         "",
-        "⏳ لم يتم العثور على إشعار تحويل إنستاباي مطابق حتى الآن.",
-        "💡 في بعض البنوك والمحافظ لا يظهر الاسم في الرسالة أو يختلف الاسم المسجل، **يرجى إرسال رقم هاتف إنستاباي الذي حوّلت منه** (سواء كتبته برقم الموبايل 01xxxxxxxxx أو بكود مصر 00201xxxxxxxxx)، أو كود العملية من تطبيق إنستاباي للتأكيد الفوري:",
+        "⏳ لم يتم العثور على إشعار تحويل إنستاباي مطابق لهذا الاسم والمبلغ حتى الآن.",
+        "💡 تأكد من إرسال **اسم حسابك المسجل في إنستاباي بالكامل** (ثنائي أو ثلاثي، بالعربي أو الإنجليزي كما يظهر في رسالة التحويل)، أو انتظر ثوانٍ واضغط إعادة الفحص:",
       ];
       await api.sendMessage(chatId, panel("⏳ في انتظار إشعار إنستاباي", lines), {
         reply_markup: {
           inline_keyboard: [
-            [{ text: "📱 التأكيد برقم إنستاباي المحوّل منه", callback_data: `auto_topup_confirm_instapay_phone:${topupId}` }],
             [{ text: "🔄 إعادة الفحص الآن", callback_data: `auto_topup_retry_name:${topupId}` }],
-            [{ text: "✏️ تعديل الاسم أو الرقم", callback_data: `auto_topup_confirm_name:${topupId}` }],
+            [{ text: "✏️ تعديل الاسم", callback_data: `auto_topup_confirm_name:${topupId}` }],
             [{ text: "❌ إلغاء الطلب", callback_data: "flow:cancel" }],
           ],
         },
@@ -1668,8 +1666,7 @@ async function handleStateMessage(api, store, superAdmins, chatId, from, state, 
       await api.sendMessage(chatId, `⚠️ ${err.message}`, {
         reply_markup: {
           inline_keyboard: [
-            [{ text: "📱 التأكيد برقم إنستاباي المحوّل منه", callback_data: `auto_topup_confirm_instapay_phone:${topupId}` }],
-            [{ text: "🔄 إعادة المحاولة", callback_data: `auto_topup_confirm_name:${topupId}` }],
+            [{ text: "🔄 إعادة المحاولة بالاسم", callback_data: `auto_topup_confirm_name:${topupId}` }],
             [{ text: "❌ إلغاء", callback_data: "flow:cancel" }],
           ],
         },
@@ -2357,11 +2354,12 @@ async function handleCallback(api, store, superAdmins, query) {
   }
 
   if (data === "auto_topup:instapay") {
-    const instapayReceiver = String(process.env.AUTO_TOPUP_INSTAPAY_RECEIVER || process.env.AUTO_TOPUP_WALLET_RECEIVER || "01000000000").trim();
+    const instapayReceiver = String(process.env.AUTO_TOPUP_WALLET_RECEIVER || process.env.AUTO_TOPUP_INSTAPAY_RECEIVER || "01000000000").trim();
     store.setState(userId, "auto_topup_amount_instapay", {});
-    await safeEditOrSend(api, chatId, messageId, panel("⚡ شحن فوري عبر إنستاباي", [
+    await safeEditOrSend(api, chatId, messageId, panel("⚡ شحن فوري عبر إنستاباي (للمحفظة)", [
       "✏️ أرسل المبلغ الذي تريد شحنه بالجنيه المصري (مثال: 50 أو 100):",
-      `⚡ عنوان / رقم إنستاباي: \`${instapayReceiver}\``,
+      `📱 رقم المحفظة للتحويل من إنستاباي: \`${instapayReceiver}\``,
+      "ℹ️ سيتم التأكيد تلقائياً **باسم حسابك في إنستاباي** بعد التحويل.",
     ]), {
       parse_mode: "Markdown",
       reply_markup: { inline_keyboard: [[{ text: "❌ إلغاء", callback_data: "flow:cancel" }]] },
@@ -2417,7 +2415,7 @@ async function handleCallback(api, store, superAdmins, query) {
       return;
     }
     store.setState(userId, "auto_topup_sender_name", { topupId });
-    await safeEditOrSend(api, chatId, messageId, "👤 أرسل الآن اسم الراسل المسجل في إنستاباي أو رقم المرجع:", {
+    await safeEditOrSend(api, chatId, messageId, "👤 أرسل الآن اسم حسابك المسجل في إنستاباي (ثنائي أو ثلاثي، بالعربي أو الإنجليزي):", {
       reply_markup: { inline_keyboard: [[{ text: "❌ إلغاء", callback_data: "flow:cancel" }]] },
     });
     return;
@@ -2764,21 +2762,21 @@ async function handleCallback(api, store, superAdmins, query) {
     if (!product) return;
     const unitPrice = store.effectivePrice(userId, product);
     const totalPiasters = unitPrice * quantity;
-    const receiver = String(process.env.AUTO_TOPUP_INSTAPAY_RECEIVER || process.env.AUTO_TOPUP_WALLET_RECEIVER || "01000000000").trim();
+    const receiver = String(process.env.AUTO_TOPUP_WALLET_RECEIVER || process.env.AUTO_TOPUP_INSTAPAY_RECEIVER || "01000000000").trim();
     const meta = { directOrder: { productId: product.id, quantity } };
-    const topup = store.createAutoTopup(userId, totalPiasters, "wallet", receiver, "", JSON.stringify(meta));
+    const topup = store.createAutoTopup(userId, totalPiasters, "instapay", receiver, "", JSON.stringify(meta));
 
     store.setState(userId, "direct_order_instapay_name", { topupId: topup.id, productId: product.id, quantity });
     const lines = [
       `📦 **الطلب:** ${product.title} (عدد ${quantity} قطعة)`,
       `💵 **المبلغ المطلوب تحويله بالظبط:** \`${formatMoney(totalPiasters)}\``,
-      `⚡ **عنوان / رقم إنستاباي:** \`${receiver}\``,
+      `📱 **رقم المحفظة للتحويل من إنستاباي:** \`${receiver}\``,
       "",
-      "📌 خطوات إتمام التحويل:",
-      `1. قم بتحويل مبلغ **${formatMoney(totalPiasters)}** عبر إنستاباي إلى العنوان أعلاه.`,
-      "2. أرسل الآن في رسالة هنا اسم الراسل المسجل في إنستاباي أو كود العملية لتسليم طلبك فوراً:",
+      "📌 خطوات إتمام التحويل والتأكيد بالاسم:",
+      `1. افتح تطبيق إنستاباي وحوّل مبلغ **${formatMoney(totalPiasters)}** إلى رقم المحفظة \`${receiver}\`.`,
+      "2. أرسل الآن في رسالة هنا **اسم حسابك المسجل في إنستاباي** (ثنائي أو ثلاثي) لتأكيد الدفع وتسليم طلبك فوراً:",
     ];
-    await safeEditOrSend(api, chatId, messageId, panel("⚡ تحويل فوري عبر InstaPay", lines), {
+    await safeEditOrSend(api, chatId, messageId, panel("⚡ تحويل فوري عبر InstaPay (للمحفظة)", lines), {
       parse_mode: "Markdown",
       reply_markup: {
         inline_keyboard: [
