@@ -1155,6 +1155,12 @@ async function showAdminOrders(api, store, chatId, messageId = null, filter = "a
   });
 }
 
+function customerChatButton(customer, userId, label = "💬 فتح شات العميل") {
+  const username = String(customer?.username || "").trim().replace(/^@/, "");
+  const url = username ? `https://t.me/${username}` : `tg://user?id=${userId}`;
+  return { text: label, url };
+}
+
 async function showAdminOrderView(api, store, chatId, orderId, messageId = null) {
   const order = store.searchOrder(orderId);
   if (!order) {
@@ -1168,12 +1174,16 @@ async function showAdminOrderView(api, store, chatId, orderId, messageId = null)
   const statusBadge = order.status === "completed" ? "🟢 مكتمل بنجاح" : order.status === "awaiting_delivery" ? "⏳ في انتظار التسليم" : order.status === "cancelled" ? "❌ ملغي ومسترجع" : order.status;
   const fulfillmentBadge = order.fulfillment_type === "ready_stock" ? "⚡ تسليم فوري (مخزون)" : "🛠️ تسليم بمساعدة البائع";
 
+  const qty = Math.max(1, Number(order.quantity || 1));
+  const unitPrice = Number(order.unit_price_piasters || order.total_piasters);
   const lines = [
     `🧾 **رقم الطلب:** #${order.id}`,
     `🔖 **مرجع الأوردر:** \`${order.order_ref}\``,
     `📦 **المنتج:** ${escMd(order.product_title || `#${order.product_id}`)}`,
     `📂 **التصنيف:** ${escMd(order.product_category || order.category || "عام")}`,
-    `💵 **السعر الإجمالي:** ${formatMoney(order.total_piasters)}`,
+    `🔢 **الكمية:** ${qty}`,
+    qty > 1 ? `💵 **سعر القطعة:** ${formatMoney(unitPrice)}` : "",
+    `💰 **السعر الإجمالي:** ${formatMoney(order.total_piasters)}`,
     `⚡ **نوع التسليم:** ${fulfillmentBadge}`,
     `📌 **الحالة:** ${statusBadge}`,
     `📅 **تاريخ الإنشاء:** ${formatDateTime(order.created_at)}`,
@@ -1198,7 +1208,9 @@ async function showAdminOrderView(api, store, chatId, orderId, messageId = null)
     lines.push(`\`\`\`\n${order.delivery_text}\n\`\`\``);
   }
 
-  const rows = [];
+  const rows = [
+    [customerChatButton(order.customer, order.user_id, "💬 فتح شات العميل لإرسال المنتج")],
+  ];
   if (order.status === "awaiting_delivery") {
     rows.push([
       { text: "📤 تسليم الطلب الآن للعميل", callback_data: `admin:deliver_order:${order.id}` },
@@ -1227,17 +1239,37 @@ async function notifyStaffAboutAssistedOrder(api, store, superAdmins, result) {
     String(result.order.merchant_id),
     ...store.listSuperAdmins().filter((admin) => admin.status === "active").map((admin) => String(admin.telegram_id)),
   ]);
-  const text = panel("🚨 طلب جديد يحتاج تسليم (Assisted Order)", [
+  const customer = store.getUser(result.order.user_id);
+  const clientName = customer ? displayName(customer) : String(result.order.user_id);
+  const qty = Math.max(1, Number(result.order.quantity || 1));
+  const unitPrice = Number(result.order.unit_price_piasters || result.order.total_piasters);
+  const text = panel("🚨 طلب يدوي جديد يحتاج تسليم", [
     `رقم الطلب: #${result.order.id}`,
+    `مرجع الطلب: ${result.order.order_ref}`,
     `المنتج: ${result.product.title}`,
-    `المشتري: ${result.order.user_id}`,
-    `المبلغ الخصوم: ${formatMoney(result.order.total_piasters)}`,
+    `الكمية: ${qty}`,
+    qty > 1 ? `سعر القطعة: ${formatMoney(unitPrice)}` : "",
+    `المبلغ الإجمالي: ${formatMoney(result.order.total_piasters)}`,
+    "",
+    "👤 بيانات العميل:",
+    `• الاسم: ${clientName}`,
+    `• معرف التليجرام: ${result.order.user_id}`,
+    customer?.username ? `• اليوزر: @${customer.username}` : "",
     "",
     "📝 متطلبات وبيانات المشتري:",
-    result.order.user_input_text,
+    result.order.user_input_text || "—",
   ]);
+  const markup = {
+    inline_keyboard: [
+      [customerChatButton(customer, result.order.user_id, "💬 فتح شات العميل مباشرة")],
+      [
+        { text: "👁️ تفاصيل الطلب", callback_data: `merchant:order:${result.order.id}` },
+        { text: "📤 تسليم الطلب الآن", callback_data: `merchant:deliver:${result.order.id}` },
+      ],
+    ]
+  };
   for (const recipient of recipients) {
-    await api.sendMessage(recipient, text, { reply_markup: { inline_keyboard: [[{ text: "📤 تسليم الطلب الآن", callback_data: `merchant:deliver:${result.order.id}` }]] } }).catch(() => { });
+    await api.sendMessage(recipient, text, { reply_markup: markup }).catch(() => { });
   }
 }
 
@@ -3041,10 +3073,85 @@ async function handleCallback(api, store, superAdmins, query) {
   }
 
   if (data === "merchant:orders") {
-    const orders = store.listMerchantOrders(userId, { status: "awaiting_delivery", limit: 20 });
-    const rows = orders.map((order) => [{ text: `#${order.id} ${order.product_title}`, callback_data: `merchant:deliver:${order.id}` }]);
+    const orders = stf.isSuperAdmin
+      ? (store.listAllOrders({ status: "awaiting_delivery", limit: 20 }).orders || [])
+      : store.listMerchantOrders(userId, { status: "awaiting_delivery", limit: 20 });
+    const rows = orders.map((order) => {
+      const qty = Math.max(1, Number(order.quantity || 1));
+      const qtyLabel = qty > 1 ? ` ×${qty}` : "";
+      const customer = store.getUser(order.user_id);
+      const clientLabel = customer ? displayName(customer) : String(order.user_id);
+      return [{
+        text: `⏳ #${order.id} • ${order.product_title || `#${order.product_id}`}${qtyLabel} • ${clientLabel} • ${formatMoney(order.total_piasters)}`,
+        callback_data: `merchant:order:${order.id}`,
+      }];
+    });
+    rows.push([{ text: "🔄 تحديث القائمة", callback_data: "merchant:orders" }]);
     rows.push([{ text: "👈 عودة للإدارة", callback_data: "main:admin" }]);
-    await safeEditOrSend(api, chatId, messageId, panel("⏳ الطلبات المعلقة التي تنتظر التسليم", orders.length ? [`عدد الطلبات المنتظرة: ${orders.length}`] : ["لا توجد طلبات معلقة حالياً."]), { reply_markup: { inline_keyboard: rows } });
+    await safeEditOrSend(
+      api,
+      chatId,
+      messageId,
+      panel(
+        "⏳ الطلبات المعلقة التي تنتظر التسليم",
+        orders.length
+          ? [`عدد الطلبات المنتظرة: ${orders.length}`, "اضغط على أي طلب لعرض كل التفاصيل وفتح شات العميل مباشرة."]
+          : ["لا توجد طلبات معلقة حالياً."]
+      ),
+      { reply_markup: { inline_keyboard: rows } }
+    );
+    return;
+  }
+
+  if (data.startsWith("merchant:order:")) {
+    const orderId = Number(data.split(":")[2]);
+    const rawOrder = store.getOrder(orderId);
+    if (!rawOrder || (rawOrder.merchant_id !== userId && !stf.isSuperAdmin)) {
+      await safeEditOrSend(api, chatId, messageId, "⚠️ الطلب غير موجود أو ليس لك صلاحية عليه.", { reply_markup: { inline_keyboard: [[{ text: "👈 عودة للطلبات المعلقة", callback_data: "merchant:orders" }]] } });
+      return;
+    }
+    const order = store.enrichOrder(rawOrder);
+    const clientName = order.customer ? displayName(order.customer) : String(order.user_id);
+    const qty = Math.max(1, Number(order.quantity || 1));
+    const unitPrice = Number(order.unit_price_piasters || order.total_piasters);
+    const statusBadge = order.status === "completed" ? "🟢 مكتمل بنجاح" : order.status === "awaiting_delivery" ? "⏳ في انتظار التسليم" : order.status === "cancelled" ? "❌ ملغي ومسترجع" : order.status;
+    const lines = [
+      `🧾 رقم الطلب: #${order.id}`,
+      `🔖 مرجع الأوردر: ${order.order_ref}`,
+      `📦 المنتج: ${order.product_title || `#${order.product_id}`}`,
+      `🔢 الكمية: ${qty}`,
+      qty > 1 ? `💵 سعر القطعة: ${formatMoney(unitPrice)}` : "",
+      `💰 السعر الإجمالي: ${formatMoney(order.total_piasters)}`,
+      `📌 الحالة: ${statusBadge}`,
+      `📅 التاريخ: ${formatDateTime(order.created_at)}`,
+      "",
+      "👤 بيانات العميل:",
+      `• الاسم: ${clientName}`,
+      `• معرف التليجرام: ${order.user_id}`,
+      order.customer?.username ? `• اليوزر: @${order.customer.username}` : "",
+    ];
+    if (order.user_input_text) {
+      lines.push("");
+      lines.push("📝 بيانات وملاحظات العميل:");
+      lines.push(order.user_input_text);
+    }
+    if (order.delivery_text) {
+      lines.push("");
+      lines.push("🔑 ما تم تسليمه للعميل:");
+      lines.push(order.delivery_text);
+    }
+    const rows = [
+      [customerChatButton(order.customer, order.user_id, "💬 فتح شات العميل لإرسال المنتج")],
+    ];
+    if (order.status === "awaiting_delivery") {
+      const actionRow = [{ text: "📤 تسليم الطلب عبر البوت", callback_data: `merchant:deliver:${order.id}` }];
+      if (stf.isSuperAdmin) {
+        actionRow.push({ text: "❌ إلغاء واسترجاع الرصيد", callback_data: `admin:refund_confirm:${order.id}` });
+      }
+      rows.push(actionRow);
+    }
+    rows.push([{ text: "👈 عودة للطلبات المعلقة", callback_data: "merchant:orders" }]);
+    await safeEditOrSend(api, chatId, messageId, panel(`🧾 تفاصيل الطلب المعلق #${order.id}`, lines), { reply_markup: { inline_keyboard: rows } });
     return;
   }
 
