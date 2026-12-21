@@ -551,6 +551,18 @@ class StoreService {
     const user = safeTelegramId(userId, "User ID");
     const amount = assertTopupAmount(amountPiasters, Boolean(rawResponseJson));
     if (!this.getUser(user)) this.ensureUser({ id: user });
+
+    // Anti-spam / anti-brute-force: limit pending auto topups per user in the active window
+    const windowMin = Number(process.env.AUTO_TOPUP_EXPIRY_MINUTES || 30);
+    const activeSince = new Date(Date.now() - windowMin * 60 * 1000).toISOString();
+    const recentPendingCount = Number(this.db.prepare(`
+      SELECT COUNT(*) AS c FROM topups
+      WHERE user_id = ? AND status = 'pending' AND created_at >= ?
+    `).get(user, activeSince)?.c || 0);
+    if (recentPendingCount >= 10) {
+      throw new Error("لديك عدد كبير من طلبات الشحن المعلقة حالياً. يرجى إكمال أحد الطلبات الحالية أو الانتظار قليلاً.");
+    }
+
     const at = nowIso();
     const orderId = orderRef("TOPUP");
     const paymentIntentId = `auto_${crypto.randomBytes(8).toString("hex")}`;
@@ -584,14 +596,14 @@ class StoreService {
           AND claimed_by_user_id IS NULL
           AND (
             (sender_phone != '' AND sender_phone = ?)
-            OR (LENGTH(?) >= 6 AND trx_id LIKE ?)
+            OR (LENGTH(?) >= 6 AND (trx_id = ? OR trx_id = ?))
           )
           AND amount_piasters = ?
           AND received_at >= ?
           AND received_at <= ?
         ORDER BY id DESC
         LIMIT 1
-      `).get(normPhone, cleanRaw, `%${cleanRaw}%`, amount, minReceivedAt, maxReceivedAt);
+      `).get(normPhone, cleanRaw, cleanRaw, `eand_${cleanRaw}`, amount, minReceivedAt, maxReceivedAt);
 
       if (preTransfer) {
         try {
@@ -649,26 +661,24 @@ class StoreService {
     const maxReceivedAt = new Date(new Date(topup.created_at).getTime() + windowMinutes * 60 * 1000).toISOString();
 
     let transfer = null;
-    if (normSender || cleanRaw.length >= 6) {
+    if (normSender && normSender.length >= 10) {
       transfer = this.db.prepare(`
         SELECT * FROM sms_transfers
         WHERE status = 'unclaimed'
           AND claimed_by_user_id IS NULL
-          AND (
-            (sender_phone != '' AND (sender_phone = ? OR sender_phone = ? OR sender_phone LIKE ?))
-            OR (LENGTH(?) >= 6 AND trx_id LIKE ?)
-          )
+          AND sender_phone != ''
+          AND sender_phone = ?
           AND amount_piasters = ?
           AND received_at >= ?
           AND received_at <= ?
         ORDER BY id DESC
         LIMIT 1
-      `).get(normSender, `002${normSender}`, `%${normSender}%`, cleanRaw, `%${cleanRaw}%`, topup.amount_piasters, minReceivedAt, maxReceivedAt);
+      `).get(normSender, topup.amount_piasters, minReceivedAt, maxReceivedAt);
     }
 
-    // Fallback: check by sender name if not found by phone/code
-    if (!transfer && hasValidName) {
-      const candidates = this.db.prepare(`
+    // Strict exact transaction ID match (no partial LIKE matching)
+    if (!transfer && cleanRaw.length >= 6) {
+      const candidatesByRef = this.db.prepare(`
         SELECT * FROM sms_transfers
         WHERE status = 'unclaimed'
           AND claimed_by_user_id IS NULL
@@ -678,8 +688,28 @@ class StoreService {
         ORDER BY id DESC
       `).all(topup.amount_piasters, minReceivedAt, maxReceivedAt);
 
+      transfer = candidatesByRef.find((cand) => {
+        if (!cand.trx_id) return false;
+        const bareTrx = cand.trx_id.replace(/^[^_]+_/, "");
+        return cand.trx_id === cleanRaw || bareTrx === cleanRaw;
+      }) || null;
+    }
+
+    // Fallback: check by sender name (strict whole-word matching) only if SMS contains sender_name
+    if (!transfer && hasValidName) {
+      const candidates = this.db.prepare(`
+        SELECT * FROM sms_transfers
+        WHERE status = 'unclaimed'
+          AND claimed_by_user_id IS NULL
+          AND sender_name != ''
+          AND amount_piasters = ?
+          AND received_at >= ?
+          AND received_at <= ?
+        ORDER BY id DESC
+      `).all(topup.amount_piasters, minReceivedAt, maxReceivedAt);
+
       for (const cand of candidates) {
-        if (cand.sender_name && isNameMatch(cleanInput, cand.sender_name)) {
+        if (cand.sender_name && isNameMatch(cleanInput, cand.sender_name, { requireTwoWordsIfMulti: true })) {
           transfer = cand;
           break;
         }
@@ -806,31 +836,26 @@ class StoreService {
     const cleanRaw = cleanInput.replace(/[^\w-]/g, "");
 
     for (const cand of candidates) {
-      // 1. Check if name matches (supports Arabic, English, transliteration)
-      if (cand.sender_name && isNameMatch(cleanInput, cand.sender_name)) {
+      // 1. Check if name matches (strict whole-word Arabic/English/transliteration)
+      if (cand.sender_name && isNameMatch(cleanInput, cand.sender_name, { requireTwoWordsIfMulti: true })) {
         transfer = cand;
         break;
       }
-      // 2. Check if phone matches (handles 002..., +20..., 01... normalized on both sides)
+      // 2. Check if phone matches strictly (handles 002..., +20..., 01... normalized on both sides)
       if (normInputPhone && normInputPhone.length >= 10) {
         const candNormPhone = normalizePhoneNumber(cand.sender_phone);
         if (candNormPhone && candNormPhone === normInputPhone) {
           transfer = cand;
           break;
         }
-        if (cand.raw_message && normalizePhoneNumber(cand.raw_message).includes(normInputPhone)) {
+      }
+      // 3. Check if ref / trxId matches strictly (exact full match only)
+      if (cand.trx_id) {
+        const bareTrx = cand.trx_id.replace(/^[^_]+_/, "");
+        if (cand.trx_id === cleanInput || bareTrx === cleanInput || (cleanRaw.length >= 6 && (cand.trx_id === cleanRaw || bareTrx === cleanRaw))) {
           transfer = cand;
           break;
         }
-      }
-      // 3. Check if ref / trxId matches
-      if (cand.trx_id && (cand.trx_id === cleanInput || cand.trx_id.replace(/^[^_]+_/, "") === cleanInput)) {
-        transfer = cand;
-        break;
-      }
-      if (cleanRaw.length >= 6 && cand.trx_id && cand.trx_id.includes(cleanRaw)) {
-        transfer = cand;
-        break;
       }
     }
 
@@ -924,6 +949,21 @@ class StoreService {
         topup,
         error: "لم يتم دفع الفاتورة في بايننس حتى الآن. يرجى إتمام الدفع ثم المحاولة مجدداً."
       };
+    }
+
+    // Security: verify paid amount matches expected USDT amount when provided by Binance
+    const paidUsdtRaw = binanceData.orderAmount ?? binanceData.totalFee ?? null;
+    if (paidUsdtRaw !== null && paidUsdtRaw !== undefined && paidUsdtRaw !== "") {
+      const paidUsdt = Number(paidUsdtRaw);
+      const rate = Number(process.env.BINANCE_USDT_RATE || 50.0);
+      const expectedUsdt = (topup.amount_piasters / 100) / (rate > 0 ? rate : 50.0);
+      if (!Number.isFinite(paidUsdt) || paidUsdt + 0.02 < expectedUsdt) {
+        return {
+          ok: false,
+          topup,
+          error: "المبلغ المدفوع في Binance Pay أقل من المبلغ المطلوب للشحن."
+        };
+      }
     }
 
     const txId = binanceData.transactionId || binanceData.merchantTradeNo || topup.provider_order_id;
@@ -1064,7 +1104,7 @@ class StoreService {
           return pt;
         }
       }
-      if (senderName && pt.sender_identifier && isNameMatch(pt.sender_identifier, senderName)) {
+      if (senderName && pt.sender_identifier && isNameMatch(pt.sender_identifier, senderName, { requireTwoWordsIfMulti: true })) {
         return pt;
       }
     }
@@ -1306,6 +1346,44 @@ class StoreService {
     });
     tx();
     return { added: cleanItems.length, product: this.getProduct(product.id) };
+  }
+
+  listAvailableStock(merchantId, productId, options = {}) {
+    const { product } = this.assertProductManager(merchantId, productId);
+    if (product.fulfillment_type !== "ready_stock") {
+      throw new Error("Only ready-stock products have stock.");
+    }
+    const limit = Math.max(1, Math.min(20, Number(options.limit || 5)));
+    const offset = Math.max(0, Number(options.offset || 0));
+    const total = Number(this.db.prepare("SELECT COUNT(*) AS c FROM stock_items WHERE product_id = ? AND status = 'available'").get(product.id)?.c || 0);
+    const rows = this.db.prepare(`
+      SELECT id, product_id, encrypted_payload, status, created_at
+      FROM stock_items
+      WHERE product_id = ? AND status = 'available'
+      ORDER BY id ASC
+      LIMIT ? OFFSET ?
+    `).all(product.id, limit, offset);
+    const items = rows.map((row) => ({
+      id: row.id,
+      product_id: row.product_id,
+      payload: this.secretBox.decrypt(row.encrypted_payload),
+      status: row.status,
+      created_at: row.created_at,
+    }));
+    return { product, total, items };
+  }
+
+  deleteStockItem(merchantId, productId, stockItemId) {
+    const { product } = this.assertProductManager(merchantId, productId);
+    if (product.fulfillment_type !== "ready_stock") {
+      throw new Error("Only ready-stock products have stock.");
+    }
+    const id = Number(stockItemId);
+    if (!Number.isInteger(id) || id <= 0) {
+      throw new Error("معرف قطعة المخزون غير صحيح.");
+    }
+    const changes = this.db.prepare("DELETE FROM stock_items WHERE id = ? AND product_id = ? AND status = 'available'").run(id, product.id).changes;
+    return { deleted: changes > 0, deletedId: id, product: this.getProduct(product.id) };
   }
 
   clearAvailableStock(merchantId, productId) {
@@ -1606,7 +1684,7 @@ class StoreService {
         at
       );
       if (order.stock_item_id || order.id) {
-        this.db.prepare("UPDATE stock_items SET status = 'available', order_id = NULL, sold_at = NULL, updated_at = ? WHERE order_id = ? OR id = ?").run(at, order.id, order.stock_item_id || -1);
+        this.db.prepare("UPDATE stock_items SET status = 'available', order_id = NULL, sold_at = NULL, updated_at = ? WHERE order_id = ?").run(at, order.id);
       }
     })();
 

@@ -490,7 +490,8 @@ function merchantProductKeyboard(product) {
   const rows = [];
   if (product.fulfillment_type === "ready_stock") {
     rows.push([{ text: "➕ إضافة مخزون", callback_data: `merchant:add_stock:${product.id}` }]);
-    rows.push([{ text: "🗑️ مسح المخزون المتاح", callback_data: `merchant:clear_stock:${product.id}` }]);
+    rows.push([{ text: `👁️ عرض وحذف المخزون (${product.available_stock || 0})`, callback_data: `merchant:view_stock:${product.id}:0` }]);
+    rows.push([{ text: "🗑️ مسح كل المخزون المتاح", callback_data: `merchant:clear_stock_confirm:${product.id}` }]);
   }
   rows.push([{ text: "✏️ تعديل السعر", callback_data: `merchant:edit_price:${product.id}` }]);
   rows.push([{ text: product.status === "active" ? "⏸️ إيقاف المنتج" : "▶️ تفعيل المنتج", callback_data: `merchant:toggle:${product.id}` }]);
@@ -2859,9 +2860,134 @@ async function handleCallback(api, store, superAdmins, query) {
     return;
   }
 
+  if (data.startsWith("merchant:view_stock:")) {
+    const parts = data.split(":");
+    const productId = Number(parts[2]);
+    const page = Math.max(0, Number(parts[3] || 0));
+    const pageSize = 5;
+    let stockData;
+    try {
+      stockData = store.listAvailableStock(userId, productId, { limit: pageSize, offset: page * pageSize });
+    } catch (err) {
+      await safeEditOrSend(api, chatId, messageId, `⚠️ ${err.message}`, { reply_markup: adminKeyboard(stf.isSuperAdmin) });
+      return;
+    }
+    const { product, total, items } = stockData;
+    const totalPages = Math.max(1, Math.ceil(total / pageSize));
+    const lines = [
+      `المنتج: #${product.id} ${product.title}`,
+      `إجمالي المخزون المتاح: ${total} قطعة`,
+      `الصفحة: ${Math.min(page + 1, totalPages)} / ${totalPages}`,
+      "",
+    ];
+    const rows = [];
+    if (!items.length) {
+      lines.push("لا توجد قطع مخزون متاحة حالياً.");
+    } else {
+      for (const item of items) {
+        const preview = String(item.payload || "").replace(/\r?\n/g, " | ").slice(0, 60);
+        lines.push(`• #${item.id}: ${preview}`);
+        rows.push([{ text: `🗑️ حذف القطعة #${item.id}`, callback_data: `merchant:del_stock:${product.id}:${item.id}:${page}` }]);
+      }
+    }
+    const navRow = [];
+    if (page > 0) navRow.push({ text: "◀️ السابق", callback_data: `merchant:view_stock:${product.id}:${page - 1}` });
+    if ((page + 1) * pageSize < total) navRow.push({ text: "التالي ▶️", callback_data: `merchant:view_stock:${product.id}:${page + 1}` });
+    if (navRow.length) rows.push(navRow);
+    if (total > 0) {
+      rows.push([{ text: "🗑️ مسح كل المخزون المتاح", callback_data: `merchant:clear_stock_confirm:${product.id}` }]);
+    }
+    rows.push([{ text: "➕ إضافة مخزون", callback_data: `merchant:add_stock:${product.id}` }]);
+    rows.push([{ text: "👈 عودة للمنتج", callback_data: `merchant:product:${product.id}` }]);
+    await safeEditOrSend(api, chatId, messageId, panel("👁️ عرض وإدارة المخزون", lines), { reply_markup: { inline_keyboard: rows } });
+    return;
+  }
+
+  if (data.startsWith("merchant:del_stock:")) {
+    const parts = data.split(":");
+    const productId = Number(parts[2]);
+    const stockItemId = Number(parts[3]);
+    const page = Math.max(0, Number(parts[4] || 0));
+    let delRes;
+    try {
+      delRes = store.deleteStockItem(userId, productId, stockItemId);
+    } catch (err) {
+      await safeEditOrSend(api, chatId, messageId, `⚠️ ${err.message}`, { reply_markup: adminKeyboard(stf.isSuperAdmin) });
+      return;
+    }
+    const pageSize = 5;
+    const stockData = store.listAvailableStock(userId, productId, { limit: pageSize, offset: page * pageSize });
+    const safePage = stockData.items.length === 0 && page > 0 ? page - 1 : page;
+    const refresh = safePage !== page
+      ? store.listAvailableStock(userId, productId, { limit: pageSize, offset: safePage * pageSize })
+      : stockData;
+    const { product, total, items } = refresh;
+    const totalPages = Math.max(1, Math.ceil(total / pageSize));
+    const lines = [
+      delRes.deleted ? `✅ تم حذف القطعة #${stockItemId} بنجاح.` : `⚠️ القطعة #${stockItemId} غير موجودة أو تم بيعها بالفعل.`,
+      "",
+      `المنتج: #${product.id} ${product.title}`,
+      `المخزون المتاح الآن: ${total} قطعة`,
+      `الصفحة: ${Math.min(safePage + 1, totalPages)} / ${totalPages}`,
+      "",
+    ];
+    const rows = [];
+    if (!items.length) {
+      lines.push("لا توجد قطع مخزون متاحة حالياً.");
+    } else {
+      for (const item of items) {
+        const preview = String(item.payload || "").replace(/\r?\n/g, " | ").slice(0, 60);
+        lines.push(`• #${item.id}: ${preview}`);
+        rows.push([{ text: `🗑️ حذف القطعة #${item.id}`, callback_data: `merchant:del_stock:${product.id}:${item.id}:${safePage}` }]);
+      }
+    }
+    const navRow = [];
+    if (safePage > 0) navRow.push({ text: "◀️ السابق", callback_data: `merchant:view_stock:${product.id}:${safePage - 1}` });
+    if ((safePage + 1) * pageSize < total) navRow.push({ text: "التالي ▶️", callback_data: `merchant:view_stock:${product.id}:${safePage + 1}` });
+    if (navRow.length) rows.push(navRow);
+    if (total > 0) {
+      rows.push([{ text: "🗑️ مسح كل المخزون المتاح", callback_data: `merchant:clear_stock_confirm:${product.id}` }]);
+    }
+    rows.push([{ text: "➕ إضافة مخزون", callback_data: `merchant:add_stock:${product.id}` }]);
+    rows.push([{ text: "👈 عودة للمنتج", callback_data: `merchant:product:${product.id}` }]);
+    await safeEditOrSend(api, chatId, messageId, panel("👁️ عرض وإدارة المخزون", lines), { reply_markup: { inline_keyboard: rows } });
+    return;
+  }
+
+  if (data.startsWith("merchant:clear_stock_confirm:")) {
+    const productId = Number(data.split(":")[2]);
+    const product = store.getProduct(productId);
+    if (!product || (product.merchant_id !== userId && !stf.isSuperAdmin)) {
+      await safeEditOrSend(api, chatId, messageId, "⚠️ المنتج غير موجود.", { reply_markup: adminKeyboard(stf.isSuperAdmin) });
+      return;
+    }
+    await safeEditOrSend(api, chatId, messageId, panel("⚠️ تأكيد مسح كل المخزون", [
+      `المنتج: #${product.id} ${product.title}`,
+      `عدد القطع المتاحة التي سيتم حذفها: ${product.available_stock || 0} قطعة`,
+      "",
+      "هل أنت متأكد من حذف كل المخزون المتاح لهذا المنتج؟ لا يمكن التراجع عن هذا الإجراء.",
+    ]), {
+      reply_markup: {
+        inline_keyboard: [
+          [{ text: "🗑️ نعم، احذف كل المخزون", callback_data: `merchant:clear_stock:${productId}` }],
+          [{ text: "❌ لا، رجوع", callback_data: `merchant:product:${productId}` }],
+        ]
+      }
+    });
+    return;
+  }
+
   if (data.startsWith("merchant:clear_stock:")) {
-    const count = store.clearAvailableStock(userId, Number(data.split(":")[2]));
-    await safeEditOrSend(api, chatId, messageId, panel("🗑️ تم مسح المخزون", [`عدد العناصر المزالة: ${count} قطعة`]), { reply_markup: adminKeyboard(stf.isSuperAdmin) });
+    const productId = Number(data.split(":")[2]);
+    const count = store.clearAvailableStock(userId, productId);
+    await safeEditOrSend(api, chatId, messageId, panel("🗑️ تم مسح المخزون", [`عدد العناصر المزالة: ${count} قطعة`]), {
+      reply_markup: {
+        inline_keyboard: [
+          [{ text: "👈 عودة للمنتج", callback_data: `merchant:product:${productId}` }],
+          [{ text: "🏠 لوحة الإدارة", callback_data: "main:admin" }],
+        ]
+      }
+    });
     return;
   }
 

@@ -47,7 +47,7 @@ const ARABIC_TO_LATIN = {
   "حسن": ["hassan", "hasan"],
   "حسين": ["hussein", "hussien", "hossein"],
   "ابراهيم": ["ibrahim", "ebrahim"],
-  "مصطفى": ["mostafa", "mustafa"],
+  "مصطفي": ["mostafa", "mustafa"],
   "عمر": ["omar", "omer"],
   "عمرو": ["amr"],
   "خالد": ["khaled", "khalid"],
@@ -178,24 +178,35 @@ function cleanExtractedName(raw) {
 }
 
 /**
- * Checks if input sender name matches the candidate name from SMS:
+ * Checks if input sender name matches the candidate name from SMS using strict whole-word matching:
  * e.g. "احمد علي" matches "أحمد علي إبراهيم"
  * e.g. "أحمد علي" matches "AHMED ALI" (cross-language)
+ * Security: prevents arbitrary 2-letter substring attacks (e.g. "مح" matching "محمد")
+ * and prevents single common word matching a multi-word full name unless input is exact/multi-word.
  */
-function isNameMatch(inputName, candidateName) {
+function isNameMatch(inputName, candidateName, options = {}) {
   const normInput = normalizeSenderName(inputName);
   const normCandidate = normalizeSenderName(candidateName);
   if (!normInput || !normCandidate) return false;
 
+  // Reject tiny inputs that cannot uniquely identify a person
+  if (normInput.length < 3) return false;
+
   // Exact match
   if (normCandidate === normInput) return true;
 
-  // Substring match
-  if (normCandidate.includes(normInput) || normInput.includes(normCandidate)) return true;
+  const inputWords = normInput.split(" ").filter((w) => w.length >= 2);
+  const candidateWords = normCandidate.split(" ").filter((w) => w.length >= 2);
+  if (!inputWords.length || !candidateWords.length) return false;
 
-  // Check if every individual word of input exists in candidate
-  const inputWords = normInput.split(" ").filter((w) => w.length > 1);
-  if (inputWords.length > 0 && inputWords.every((word) => normCandidate.includes(word))) {
+  const candidateWordSet = new Set(candidateWords);
+  const requireTwoWords = Boolean(options.requireTwoWordsIfMulti) && candidateWords.length >= 2;
+
+  // Strict whole-word matching (same language) - never matches partial substrings inside a word
+  if (inputWords.every((word) => candidateWordSet.has(word))) {
+    if (requireTwoWords && inputWords.length < 2) {
+      return false;
+    }
     return true;
   }
 
@@ -204,17 +215,19 @@ function isNameMatch(inputName, candidateName) {
   const isCandidateArabic = /[\u0600-\u06FF]/.test(normCandidate);
 
   if (isInputArabic !== isCandidateArabic) {
-    const arabicWords = (isInputArabic ? normInput : normCandidate).split(" ").filter((w) => w.length > 1);
-    const latinWords = (isInputArabic ? normCandidate : normInput).split(" ").filter((w) => w.length > 1);
+    const arabicWords = (isInputArabic ? inputWords : candidateWords);
+    const latinWords = (isInputArabic ? candidateWords : inputWords);
+    const latinSet = new Set(latinWords);
 
-    const mappedLatinAsArabic = latinWords.map((w) => LATIN_TO_ARABIC[w] || w);
+    const mappedLatinAsArabic = new Set(latinWords.map((w) => LATIN_TO_ARABIC[w] || w));
     const matchedCount = arabicWords.filter((ar) => {
-      if (mappedLatinAsArabic.includes(ar)) return true;
+      if (mappedLatinAsArabic.has(ar)) return true;
       const possibleLatin = ARABIC_TO_LATIN[ar] || [];
-      return possibleLatin.some((lat) => latinWords.includes(lat) || latinWords.some((lw) => lw.includes(lat) || lat.includes(lw)));
+      return possibleLatin.some((lat) => latinSet.has(lat));
     }).length;
 
-    if (matchedCount >= 1 && (matchedCount / arabicWords.length >= 0.5 || matchedCount >= 2)) {
+    const minRequired = requireTwoWords ? Math.min(2, Math.max(arabicWords.length, 1)) : 1;
+    if (matchedCount >= minRequired && matchedCount / arabicWords.length >= 0.5) {
       return true;
     }
   }

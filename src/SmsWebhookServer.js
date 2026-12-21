@@ -40,39 +40,69 @@ function safeTimingCompare(a, b) {
   return crypto.timingSafeEqual(bufA, bufB);
 }
 
+function verifyBinanceWebhookSignature(headers, rawBody, secretKey) {
+  if (!secretKey) return { ok: false, reason: "BINANCE_PAY_SECRET_KEY is not configured." };
+  const timestamp = String(headers["binancepay-timestamp"] || "").trim();
+  const nonce = String(headers["binancepay-nonce"] || "").trim();
+  const signature = String(headers["binancepay-signature"] || "").trim().toUpperCase();
+  if (!timestamp || !nonce || !signature) {
+    return { ok: false, reason: "Missing Binance Pay signature headers." };
+  }
+  const tsNum = Number(timestamp);
+  if (!Number.isFinite(tsNum) || Math.abs(Date.now() - tsNum) > 5 * 60 * 1000) {
+    return { ok: false, reason: "Binance Pay webhook timestamp expired." };
+  }
+  const payload = `${timestamp}\n${nonce}\n${rawBody}\n`;
+  const expected = crypto.createHmac("sha512", secretKey).update(payload).digest("hex").toUpperCase();
+  if (!safeTimingCompare(signature, expected)) {
+    return { ok: false, reason: "Invalid Binance Pay webhook signature." };
+  }
+  return { ok: true };
+}
+
 function parseBody(req) {
   return new Promise((resolve) => {
     let raw = "";
+    let tooLarge = false;
     req.on("data", (chunk) => {
       raw += chunk;
       // Protect against gigantic payloads (max 1MB)
       if (raw.length > 1e6) {
+        tooLarge = true;
         req.destroy();
-        resolve({});
+        resolve({ __tooLarge: true, __raw: "" });
       }
     });
     req.on("end", () => {
-      if (!raw) return resolve({});
+      if (tooLarge) return;
+      if (!raw) return resolve({ __raw: "" });
       const contentType = String(req.headers["content-type"] || "").toLowerCase();
       if (contentType.includes("application/json")) {
         try {
-          return resolve(JSON.parse(raw));
+          const parsed = JSON.parse(raw);
+          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+            return resolve({ ...parsed, __raw: raw });
+          }
+          return resolve({ raw: parsed, __raw: raw });
         } catch {
-          return resolve({ raw });
+          return resolve({ raw, __raw: raw });
         }
       }
       if (contentType.includes("application/x-www-form-urlencoded")) {
         try {
           const params = new URLSearchParams(raw);
-          const obj = {};
+          const obj = { __raw: raw };
           for (const [k, v] of params.entries()) obj[k] = v;
           return resolve(obj);
         } catch {
-          return resolve({ raw });
+          return resolve({ raw, __raw: raw });
         }
       }
       // Fallback
-      resolve({ raw, text: raw });
+      resolve({ raw, text: raw, __raw: raw });
+    });
+    req.on("error", () => {
+      if (!tooLarge) resolve({ __raw: "" });
     });
   });
 }
@@ -100,7 +130,8 @@ class SmsWebhookServer {
         try {
           await this.handleRequest(req, res);
         } catch (error) {
-          sendJson(res, 500, { ok: false, error: error.message });
+          console.error("[SMS Webhook] Unhandled request error:", error.message);
+          sendJson(res, 500, { ok: false, error: "Internal server error." });
         }
       });
 
@@ -162,10 +193,10 @@ class SmsWebhookServer {
       return;
     }
 
-    // Diagnostics endpoint (secured with secret)
+    // Diagnostics endpoint (strictly fail-closed: ALWAYS requires secret)
     if (method === "GET" && url.pathname === "/api/sms/diagnostics") {
       const qToken = url.searchParams.get("secret") || req.headers["x-webhook-secret"] || "";
-      if (this.secret && !safeTimingCompare(qToken, this.secret)) {
+      if (!this.secret || !safeTimingCompare(qToken, this.secret)) {
         sendJson(res, 401, { ok: false, error: "Unauthorized" });
         return;
       }
@@ -208,6 +239,10 @@ class SmsWebhookServer {
       }
 
       const body = await parseBody(req);
+      if (body.__tooLarge) {
+        sendJson(res, 413, { ok: false, error: "Payload too large." });
+        return;
+      }
 
       // Handle ping/test events from webhook dashboards (e.g. mysmsgate.net)
       const eventType = String(body.event || body.eventType || body.type || "").toLowerCase();
@@ -221,6 +256,11 @@ class SmsWebhookServer {
       const cleanHeader = authHeader.replace(/^Bearer\s+/i, "").trim();
       const token = cleanHeader || url.searchParams.get("secret") || body.secret || "";
 
+      // Authenticate secret token using timing-safe comparison (fail-closed in production)
+      if (!this.secret && process.env.NODE_ENV === "production") {
+        sendJson(res, 401, { ok: false, error: "Webhook secret is not configured." });
+        return;
+      }
       if (this.secret) {
         if (!token || !safeTimingCompare(token, this.secret)) {
           sendJson(res, 401, { ok: false, error: "Unauthorized. Invalid or missing secret token." });
@@ -262,7 +302,7 @@ class SmsWebhookServer {
       return await this._processSmsText(rawText, res, senderPhone, senderInfo);
     }
 
-    // Binance Pay Webhook
+    // Binance Pay Webhook (strictly signature-verified)
     if (url.pathname === "/api/binance/webhook") {
       if (method !== "POST") {
         sendJson(res, 405, { ok: false, error: "Method not allowed. Use POST." });
@@ -270,8 +310,33 @@ class SmsWebhookServer {
       }
 
       const body = await parseBody(req);
+      if (body.__tooLarge) {
+        sendJson(res, 413, { ok: false, error: "Payload too large." });
+        return;
+      }
+
+      const binanceSecret = String(process.env.BINANCE_PAY_SECRET_KEY || "").trim();
+      const sigCheck = verifyBinanceWebhookSignature(req.headers, body.__raw || "", binanceSecret);
+      if (!sigCheck.ok) {
+        console.warn(`[SECURITY ALERT] Rejected unverified Binance webhook: ${sigCheck.reason}`);
+        sendJson(res, 401, { returnCode: "FAIL", returnMessage: "Unauthorized webhook signature." });
+        return;
+      }
+
       const bizStatus = body.bizStatus || body.data?.status || body.status || "";
-      const rawData = body.data ? (typeof body.data === "string" ? JSON.parse(body.data) : body.data) : body;
+      let rawData = body;
+      if (body.data) {
+        if (typeof body.data === "string") {
+          try {
+            rawData = JSON.parse(body.data);
+          } catch {
+            sendJson(res, 400, { returnCode: "FAIL", returnMessage: "Invalid JSON in data field." });
+            return;
+          }
+        } else if (typeof body.data === "object") {
+          rawData = body.data;
+        }
+      }
       const merchantTradeNo = rawData.merchantTradeNo || body.merchantTradeNo || "";
 
       if (!merchantTradeNo) {
@@ -472,7 +537,13 @@ class SmsWebhookServer {
                   ].join("\n");
                 }
                 this.api.sendMessage(pendingTopup.user_id, orderMsg).catch(() => { });
-                return;
+                return sendOrReturn(200, {
+                  ok: true,
+                  status: "direct_order_fulfilled",
+                  trxId: parsed.trxId,
+                  orderId: purchaseRes.order.id,
+                  autoCredited: true,
+                });
               }
             } catch (pErr) {
               console.error("[SMS Webhook] Direct order auto-purchase error:", pErr.message);
