@@ -78,11 +78,11 @@ class AutoTunnelService {
       const existing = await this.apiRequest("GET", "/3rdparty/v1/webhooks");
       const webhooks = Array.isArray(existing) ? existing : [];
 
-      // Check if already registered (match by base URL ignoring secret param)
+      // Check if already registered with the exact same URL (including secret query param)
       const normalizedTarget = targetWebhookUrl.split("?")[0];
-      const alreadyPresent = webhooks.find((w) => w.url === targetWebhookUrl || w.url.split("?")[0] === normalizedTarget);
+      const alreadyPresent = webhooks.find((w) => w.url === targetWebhookUrl);
       if (alreadyPresent) {
-        console.log(`[AutoTunnel] ✅ الويب هوك مسجل مسبقاً ونشط: ${targetWebhookUrl} (ID: ${alreadyPresent.id})`);
+        console.log(`[AutoTunnel] ✅ الويب هوك مسجل مسبقاً ونشط (ID: ${alreadyPresent.id})`);
         this.registeredWebhookId = alreadyPresent.id;
 
         // Clean up other obsolete webhooks
@@ -97,15 +97,16 @@ class AutoTunnelService {
         return alreadyPresent;
       }
 
-      // Remove only temporary tunnel webhooks (lhr.life / localhost.run / ngrok) to prevent deleting production webhooks
+      // Remove stale webhooks on the same target URL (e.g. secret changed) or temporary tunnels
       for (const w of webhooks) {
-        if (w.url && (w.url.includes("railway.app") || w.url.includes("up.railway.app"))) {
-          console.log(`[AutoTunnel] 🛡️ تم الإبقاء على ويب هوك الإنتاج السحابي (Railway): ${w.url}`);
+        const wBase = w.url ? w.url.split("?")[0] : "";
+        if (w.url && wBase !== normalizedTarget && (w.url.includes("railway.app") || w.url.includes("up.railway.app"))) {
+          console.log(`[AutoTunnel] 🛡️ تم الإبقاء على ويب هوك الإنتاج السحابي (Railway): ${wBase}`);
           continue;
         }
         try {
           await this.apiRequest("DELETE", `/3rdparty/v1/webhooks/${w.id}`);
-          console.log(`[AutoTunnel] 🧹 تم حذف ويب هوك نفق مؤقت قديم: ${w.id} (${w.url})`);
+          console.log(`[AutoTunnel] 🧹 تم حذف ويب هوك قديم: ${w.id}`);
         } catch (e) {
           console.warn(`[AutoTunnel] تحذير أثناء حذف ويب هوك قديم: ${e.message}`);
         }
