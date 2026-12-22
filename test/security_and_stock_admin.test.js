@@ -132,9 +132,9 @@ test("Security: Wallet topup rejects partial phone, partial trx_id, and brute-fo
 
     const topup = store.createAutoTopup("300", 10000, "wallet", "01104826670");
 
-    // Partial trx_id must NOT match
-    const partialRef = store.verifyAndClaimSmsTopup("300", topup.id, "987654");
-    assert.equal(partialRef.ok, false);
+    // Partial or full trx_id must be rejected (phone only)
+    assert.throws(() => store.verifyAndClaimSmsTopup("300", topup.id, "987654"));
+    assert.throws(() => store.verifyAndClaimSmsTopup("300", topup.id, "9876543210"));
 
     // Partial phone must NOT match
     assert.throws(() => store.verifyAndClaimSmsTopup("300", topup.id, "0101"));

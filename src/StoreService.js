@@ -594,16 +594,14 @@ class StoreService {
         SELECT * FROM sms_transfers
         WHERE status = 'unclaimed'
           AND claimed_by_user_id IS NULL
-          AND (
-            (sender_phone != '' AND sender_phone = ?)
-            OR (LENGTH(?) >= 6 AND (trx_id = ? OR trx_id = ?))
-          )
+          AND sender_phone != ''
+          AND sender_phone = ?
           AND amount_piasters = ?
           AND received_at >= ?
           AND received_at <= ?
         ORDER BY id DESC
         LIMIT 1
-      `).get(normPhone, cleanRaw, cleanRaw, `eand_${cleanRaw}`, amount, minReceivedAt, maxReceivedAt);
+      `).get(normPhone, amount, minReceivedAt, maxReceivedAt);
 
       if (preTransfer) {
         try {
@@ -639,20 +637,19 @@ class StoreService {
 
     const cleanInput = cleanText(senderPhone, 100);
     const normSender = normalizePhoneNumber(cleanInput);
-    const cleanRaw = cleanInput.replace(/[^\w-]/g, "");
-    const hasValidName = cleanInput.length >= 2 && /[\p{L}]/u.test(cleanInput);
-    if ((!normSender || normSender.length < 10) && (!cleanRaw || cleanRaw.length < 6) && !hasValidName) {
-      throw new Error("يرجى إدخال رقم هاتف محفظة صحيح (مثال: 01012345678) أو اسم المحول أو كود العملية من رسالة التحويل.");
+    const isValidEgyptianMobile = /^01[0125]\d{8}$/.test(normSender);
+    if (!isValidEgyptianMobile) {
+      throw new Error("يرجى إدخال رقم الموبايل المحوَّل منه فقط بشكل صحيح (مثال: 01012345678).");
     }
 
-    // Save sender identifier and increment attempts
+    // Save sender phone number and increment attempts
     this.db.prepare(`
       UPDATE topups
       SET sender_identifier = ?, validate_attempts = validate_attempts + 1, updated_at = ?
       WHERE id = ?
-    `).run(normSender || cleanInput, nowIso(), topup.id);
+    `).run(normSender, nowIso(), topup.id);
 
-    // Look for matching unclaimed SMS transfer:
+    // Look for matching unclaimed SMS transfer strictly by sender phone number:
     // Window: from 5 minutes BEFORE topup creation (or AUTO_TOPUP_WINDOW_BEFORE_MINUTES)
     // up to AUTO_TOPUP_EXPIRY_MINUTES after topup creation
     const windowBeforeMinutes = Number(process.env.AUTO_TOPUP_WINDOW_BEFORE_MINUTES || 5);
@@ -660,61 +657,18 @@ class StoreService {
     const minReceivedAt = new Date(new Date(topup.created_at).getTime() - windowBeforeMinutes * 60 * 1000).toISOString();
     const maxReceivedAt = new Date(new Date(topup.created_at).getTime() + windowMinutes * 60 * 1000).toISOString();
 
-    let transfer = null;
-    if (normSender && normSender.length >= 10) {
-      transfer = this.db.prepare(`
-        SELECT * FROM sms_transfers
-        WHERE status = 'unclaimed'
-          AND claimed_by_user_id IS NULL
-          AND sender_phone != ''
-          AND sender_phone = ?
-          AND amount_piasters = ?
-          AND received_at >= ?
-          AND received_at <= ?
-        ORDER BY id DESC
-        LIMIT 1
-      `).get(normSender, topup.amount_piasters, minReceivedAt, maxReceivedAt);
-    }
-
-    // Strict exact transaction ID match (no partial LIKE matching)
-    if (!transfer && cleanRaw.length >= 6) {
-      const candidatesByRef = this.db.prepare(`
-        SELECT * FROM sms_transfers
-        WHERE status = 'unclaimed'
-          AND claimed_by_user_id IS NULL
-          AND amount_piasters = ?
-          AND received_at >= ?
-          AND received_at <= ?
-        ORDER BY id DESC
-      `).all(topup.amount_piasters, minReceivedAt, maxReceivedAt);
-
-      transfer = candidatesByRef.find((cand) => {
-        if (!cand.trx_id) return false;
-        const bareTrx = cand.trx_id.replace(/^[^_]+_/, "");
-        return cand.trx_id === cleanRaw || bareTrx === cleanRaw;
-      }) || null;
-    }
-
-    // Fallback: check by sender name (strict whole-word matching) only if SMS contains sender_name
-    if (!transfer && hasValidName) {
-      const candidates = this.db.prepare(`
-        SELECT * FROM sms_transfers
-        WHERE status = 'unclaimed'
-          AND claimed_by_user_id IS NULL
-          AND sender_name != ''
-          AND amount_piasters = ?
-          AND received_at >= ?
-          AND received_at <= ?
-        ORDER BY id DESC
-      `).all(topup.amount_piasters, minReceivedAt, maxReceivedAt);
-
-      for (const cand of candidates) {
-        if (cand.sender_name && isNameMatch(cleanInput, cand.sender_name, { requireTwoWordsIfMulti: true })) {
-          transfer = cand;
-          break;
-        }
-      }
-    }
+    const transfer = this.db.prepare(`
+      SELECT * FROM sms_transfers
+      WHERE status = 'unclaimed'
+        AND claimed_by_user_id IS NULL
+        AND sender_phone != ''
+        AND sender_phone = ?
+        AND amount_piasters = ?
+        AND received_at >= ?
+        AND received_at <= ?
+      ORDER BY id DESC
+      LIMIT 1
+    `).get(normSender, topup.amount_piasters, minReceivedAt, maxReceivedAt);
 
     if (!transfer) {
       this.db.prepare(`
@@ -805,18 +759,19 @@ class StoreService {
     }
 
     const cleanInput = cleanText(senderNameOrRef, 120);
-    if (!cleanInput || cleanInput.length < 2) {
-      throw new Error("يرجى إدخال اسم الراسل في إنستاباي أو رقم الهاتف المحوّل منه أو رقم المرجع بشكل صحيح.");
+    const nameWords = normalizeSenderName(cleanInput).split(" ").filter((w) => w.length >= 2 && /[\p{L}]/u.test(w));
+    if (nameWords.length < 2) {
+      throw new Error("يرجى إدخال الاسم الثنائي (كلمتين على الأقل) لحسابك المسجل في إنستاباي كما يظهر في التحويل.");
     }
 
-    // Save identifier and increment attempts
+    // Save sender name and increment attempts
     this.db.prepare(`
       UPDATE topups
       SET sender_identifier = ?, validate_attempts = validate_attempts + 1, updated_at = ?
       WHERE id = ?
     `).run(cleanInput, nowIso(), topup.id);
 
-    // Look for matching unclaimed SMS transfer within expiry window:
+    // Look for matching unclaimed SMS transfer strictly by sender name (two-word minimum):
     const windowMinutes = Number(process.env.AUTO_TOPUP_EXPIRY_MINUTES || 30);
     const minReceivedAt = new Date(new Date(topup.created_at).getTime() - windowMinutes * 60 * 1000).toISOString();
     const maxReceivedAt = new Date(new Date(topup.created_at).getTime() + windowMinutes * 60 * 1000).toISOString();
@@ -825,6 +780,7 @@ class StoreService {
       SELECT * FROM sms_transfers
       WHERE status = 'unclaimed'
         AND claimed_by_user_id IS NULL
+        AND sender_name != ''
         AND amount_piasters = ?
         AND received_at >= ?
         AND received_at <= ?
@@ -832,30 +788,10 @@ class StoreService {
     `).all(topup.amount_piasters, minReceivedAt, maxReceivedAt);
 
     let transfer = null;
-    const normInputPhone = normalizePhoneNumber(cleanInput);
-    const cleanRaw = cleanInput.replace(/[^\w-]/g, "");
-
     for (const cand of candidates) {
-      // 1. Check if name matches (strict whole-word Arabic/English/transliteration)
       if (cand.sender_name && isNameMatch(cleanInput, cand.sender_name, { requireTwoWordsIfMulti: true })) {
         transfer = cand;
         break;
-      }
-      // 2. Check if phone matches strictly (handles 002..., +20..., 01... normalized on both sides)
-      if (normInputPhone && normInputPhone.length >= 10) {
-        const candNormPhone = normalizePhoneNumber(cand.sender_phone);
-        if (candNormPhone && candNormPhone === normInputPhone) {
-          transfer = cand;
-          break;
-        }
-      }
-      // 3. Check if ref / trxId matches strictly (exact full match only)
-      if (cand.trx_id) {
-        const bareTrx = cand.trx_id.replace(/^[^_]+_/, "");
-        if (cand.trx_id === cleanInput || bareTrx === cleanInput || (cleanRaw.length >= 6 && (cand.trx_id === cleanRaw || bareTrx === cleanRaw))) {
-          transfer = cand;
-          break;
-        }
       }
     }
 
@@ -868,7 +804,7 @@ class StoreService {
       return {
         ok: false,
         topup: this.getTopup(topup.id),
-        error: "لم يتم العثور على تحويل إنستاباي مطابق بهذا الاسم أو الرقم والمبلغ حتى الآن. يرجى التأكد من إتمام التحويل أو الانتظار ثوانٍ."
+        error: "لم يتم العثور على تحويل إنستاباي مطابق بهذا الاسم الثنائي والمبلغ حتى الآن. يرجى التأكد من الاسم كما يظهر في التحويل أو الانتظار ثوانٍ."
       };
     }
 

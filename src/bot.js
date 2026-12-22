@@ -1458,16 +1458,16 @@ async function handleStateMessage(api, store, superAdmins, chatId, from, state, 
       `💵 المبلغ المطلوب تحويله بالضبط: **${formatMoney(topup.amount_piasters)}**`,
       `📱 رقم المحفظة / e& money: \`${receiver}\`${registeredPhoneLine}`,
       "",
-      "📌 خطوات إتمام الشحن والتأكيد بالرقم:",
+      "📌 خطوات إتمام الشحن والتأكيد برقم الموبايل:",
       "1. قم بتحويل المبلغ المحدد أعلاه بالضبط إلى رقم المحفظة عبر e& money.",
-      "2. بعد إتمام التحويل، **أرسل رقم الهاتف الذي حوّلت منه أو كود العملية** هنا في المحادثة مباشرة (أو اضغط على الزر بالأسفل).",
+      "2. بعد إتمام التحويل، **أرسل رقم الموبايل الذي حوّلت منه فقط** (مثال: `01012345678`) هنا في المحادثة مباشرة.",
       "3. سيقوم البوت بمطابقة رسالة e& money وإضافة رصيدك فوراً في ثوانٍ (حتى لو تم التحويل قبل إنشاء الطلب بـ 5 دقائق).",
     ];
     await api.sendMessage(chatId, panel("📱 شحن رصيد فوري عبر e& money", lines), {
       parse_mode: "Markdown",
       reply_markup: {
         inline_keyboard: [
-          [{ text: "✅ تم التحويل - تأكيد بالرقم أو الكود", callback_data: `auto_topup_confirm_phone:${topup.id}` }],
+          [{ text: "✅ تم التحويل - تأكيد برقم الموبايل", callback_data: `auto_topup_confirm_phone:${topup.id}` }],
           [{ text: "❌ إلغاء", callback_data: "flow:cancel" }],
         ],
       },
@@ -1710,7 +1710,7 @@ async function handleStateMessage(api, store, superAdmins, chatId, from, state, 
   if (state.state === "direct_order_phone") {
     const cleanSender = text.trim();
     if (!cleanSender) {
-      await api.sendMessage(chatId, "⚠️ يرجى إرسال رقم المحفظة أو كود العملية من رسالة التحويل:");
+      await api.sendMessage(chatId, "⚠️ يرجى إرسال رقم الموبايل الذي حوّلت منه فقط (مثال: 01012345678):");
       return;
     }
     try {
@@ -1721,10 +1721,21 @@ async function handleStateMessage(api, store, superAdmins, chatId, from, state, 
         await handlePurchaseResult(api, store, superAdmins, chatId, userId, purchaseRes);
         return;
       }
+      await api.sendMessage(chatId, panel("⏳ في انتظار إشعار التحويل", [
+        claimRes.error || "لم يتم العثور على تحويل مطابق بهذا الرقم والمبلغ حتى الآن.",
+        "تأكد من رقم الموبايل المحوَّل منه أو انتظر ثوانٍ وأعد إرسال الرقم.",
+      ]), {
+        reply_markup: {
+          inline_keyboard: [
+            [{ text: "🔄 إعادة المحاولة برقم الموبايل", callback_data: `direct_pay:wallet:${state.data.productId}:${state.data.quantity}` }],
+            [{ text: "❌ إلغاء", callback_data: "flow:cancel" }],
+          ]
+        }
+      });
+      return;
     } catch (err) {
       await api.sendMessage(chatId, panel("⚠️ تعذر التحقق من التحويل", [
-        err.message || "لم نتمكن من مطابقة التحويل بعد.",
-        "تأكد من رقم المحفظة أو انتظر دقيقة وأعد المحاولة.",
+        err.message || "يرجى إدخال رقم الموبايل المحوَّل منه فقط بشكل صحيح (مثال: 01012345678).",
       ]), {
         reply_markup: {
           inline_keyboard: [
@@ -1740,7 +1751,7 @@ async function handleStateMessage(api, store, superAdmins, chatId, from, state, 
   if (state.state === "direct_order_instapay_name") {
     const cleanSender = text.trim();
     if (!cleanSender) {
-      await api.sendMessage(chatId, "⚠️ يرجى إرسال اسم الراسل المسجل في إنستاباي أو كود العملية:");
+      await api.sendMessage(chatId, "⚠️ يرجى إرسال الاسم الثنائي (كلمتين على الأقل) لحسابك المسجل في إنستاباي:");
       return;
     }
     try {
@@ -1751,14 +1762,25 @@ async function handleStateMessage(api, store, superAdmins, chatId, from, state, 
         await handlePurchaseResult(api, store, superAdmins, chatId, userId, purchaseRes);
         return;
       }
-    } catch (err) {
-      await api.sendMessage(chatId, panel("⚠️ تعذر التحقق من تحويل إنستاباي", [
-        err.message || "لم يتم العثور على رسالة التحويل بالاسم المدخل بعد.",
-        "تأكد من صحة الاسم كما يظهر في إشعار البنك أو انتظر لحظات وأعد المحاولة.",
+      await api.sendMessage(chatId, panel("⏳ في انتظار إشعار إنستاباي", [
+        claimRes.error || "لم يتم العثور على تحويل مطابق بهذا الاسم الثنائي والمبلغ حتى الآن.",
+        "تأكد من إرسال الاسم الثنائي (كلمتين على الأقل) كما يظهر في حسابك بإنستاباي، أو انتظر ثوانٍ وأعد الإرسال.",
       ]), {
         reply_markup: {
           inline_keyboard: [
-            [{ text: "🔄 إعادة المحاولة", callback_data: `direct_pay:instapay:${state.data.productId}:${state.data.quantity}` }],
+            [{ text: "🔄 إعادة المحاولة بالاسم الثنائي", callback_data: `direct_pay:instapay:${state.data.productId}:${state.data.quantity}` }],
+            [{ text: "❌ إلغاء", callback_data: "flow:cancel" }],
+          ]
+        }
+      });
+      return;
+    } catch (err) {
+      await api.sendMessage(chatId, panel("⚠️ تعذر التحقق من تحويل إنستاباي", [
+        err.message || "يرجى إرسال الاسم الثنائي (كلمتين على الأقل) كما يظهر في حسابك بإنستاباي.",
+      ]), {
+        reply_markup: {
+          inline_keyboard: [
+            [{ text: "🔄 إعادة المحاولة بالاسم الثنائي", callback_data: `direct_pay:instapay:${state.data.productId}:${state.data.quantity}` }],
             [{ text: "❌ إلغاء", callback_data: "flow:cancel" }],
           ]
         }
@@ -2401,7 +2423,7 @@ async function handleCallback(api, store, superAdmins, query) {
       return;
     }
     store.setState(userId, "auto_topup_sender_phone", { topupId });
-    await safeEditOrSend(api, chatId, messageId, "📱 أرسل الآن رقم المحفظة / الهاتف الذي حوّلت منه أو كود العملية من رسالة التحويل:", {
+    await safeEditOrSend(api, chatId, messageId, "📱 أرسل الآن رقم الموبايل الذي حوّلت منه فقط (مثال: 01012345678):", {
       reply_markup: { inline_keyboard: [[{ text: "❌ إلغاء", callback_data: "flow:cancel" }]] },
     });
     return;
@@ -2741,7 +2763,7 @@ async function handleCallback(api, store, superAdmins, query) {
       "",
       "📌 خطوات إتمام التحويل:",
       `1. قم بتحويل مبلغ **${formatMoney(totalPiasters)}** إلى رقم المحفظة أعلاه.`,
-      "2. أرسل الآن في رسالة هنا رقم المحفظة أو الهاتف الذي حوّلت منه أو كود العملية من رسالة التحويل لتسليم طلبك فوراً:",
+      "2. أرسل الآن في رسالة هنا **رقم الموبايل الذي حوّلت منه فقط** (مثال: `01012345678`) لتسليم طلبك فوراً:",
     ];
     await safeEditOrSend(api, chatId, messageId, panel("📱 التحويل عبر محفظة كاش", lines), {
       parse_mode: "Markdown",

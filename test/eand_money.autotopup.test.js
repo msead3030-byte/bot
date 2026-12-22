@@ -219,10 +219,14 @@ test("e& money: Real-world SMS with 'إستلام' and attached 'باسممحم�
     const topup = store.createAutoTopup("5001", 8000, "wallet", "01104826670");
     assert.equal(topup.status, "pending");
 
-    // 5. Verification by sender name (instead of phone) should succeed
-    const claimByName = store.verifyAndClaimSmsTopup("5001", topup.id, "محمد السيد مصطفى");
-    assert.equal(claimByName.ok, true);
-    assert.equal(claimByName.topup.status, "succeeded");
+    // 5. Strict security: wallet topup MUST be verified by sender mobile phone only (name rejected)
+    assert.throws(() => store.verifyAndClaimSmsTopup("5001", topup.id, "محمد السيد مصطفى"));
+    assert.equal(store.balance("5001"), 0);
+
+    // 6. Verification by exact sender mobile phone succeeds
+    const claimByPhone = store.verifyAndClaimSmsTopup("5001", topup.id, "01021510826");
+    assert.equal(claimByPhone.ok, true);
+    assert.equal(claimByPhone.topup.status, "succeeded");
     assert.equal(store.balance("5001"), 8000);
   } finally {
     cleanup();

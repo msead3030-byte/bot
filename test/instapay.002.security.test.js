@@ -105,7 +105,7 @@ test("InstaPay SMS with phone starting with 002: verifies by name AND by phone (
   }
 });
 
-test("InstaPay SMS with only phone number (002...): verifies if user enters phone with 002 OR local 01", () => {
+test("InstaPay requires two-word sender name and rejects phone-only input", () => {
   const { store, cleanup } = fixture();
   try {
     const user1 = "111";
@@ -119,23 +119,23 @@ test("InstaPay SMS with only phone number (002...): verifies if user enters phon
     assert.equal(parsed1.senderPhone, "01099887766");
     store.recordSmsTransfer(parsed1);
 
-    // User verifies with 002 Egypt code:
-    const claim1 = store.verifyAndClaimInstaPayTopup(user1, topup1.id, "00201099887766");
-    assert.equal(claim1.ok, true);
-    assert.equal(claim1.balance, 5000);
+    // Strict security: InstaPay MUST reject phone-only or single-word name
+    assert.throws(() => store.verifyAndClaimInstaPayTopup(user1, topup1.id, "00201099887766"));
+    assert.throws(() => store.verifyAndClaimInstaPayTopup(user1, topup1.id, "01099887766"));
+    assert.throws(() => store.verifyAndClaimInstaPayTopup(user1, topup1.id, "احمد"));
+    assert.equal(store.balance(user1), 0);
 
-    // Another user tests verifying with local 01 number when SMS has 002:
+    // InstaPay SMS with sender name verifies cleanly with two-word name
     const user2 = "222";
     store.ensureUser({ id: user2, first_name: "User2" });
     const topup2 = store.createAutoTopup(user2, 7500, "instapay", "01104826670");
 
-    const smsText2 = "تم استلام مبلغ 75.00 جنيه من 00201122334455 عبر انستاباي رقم العملية: 9876543";
+    const smsText2 = "تم استلام مبلغ 75.00 جنيه من أحمد علي إبراهيم عبر انستاباي رقم العملية: 9876543";
     const parsed2 = parseSms(smsText2);
     assert.ok(parsed2);
     store.recordSmsTransfer(parsed2);
 
-    // User enters local 01 number (without 002):
-    const claim2 = store.verifyAndClaimInstaPayTopup(user2, topup2.id, "01122334455");
+    const claim2 = store.verifyAndClaimInstaPayTopup(user2, topup2.id, "احمد علي");
     assert.equal(claim2.ok, true);
     assert.equal(claim2.balance, 7500);
   } finally {
@@ -154,22 +154,22 @@ test("Security: Anti-double-spending & single claim guarantee", () => {
     const topup1 = store.createAutoTopup(user1, 10000, "instapay", "01104826670");
     const topup2 = store.createAutoTopup(user2, 10000, "instapay", "01104826670");
 
-    const smsText = "تم استلام مبلغ 100.00 جنيه من 00201011112222 بواسطة انستاباي رقم العملية: 445566";
+    const smsText = "تم استلام مبلغ 100.00 جنيه من محمد احمد علي بواسطة انستاباي رقم العملية: 445566";
     const parsed = parseSms(smsText);
     store.recordSmsTransfer(parsed);
 
-    // User 1 claims the transfer
-    const claim1 = store.verifyAndClaimInstaPayTopup(user1, topup1.id, "01011112222");
+    // User 1 claims the transfer by two-word name
+    const claim1 = store.verifyAndClaimInstaPayTopup(user1, topup1.id, "محمد احمد");
     assert.equal(claim1.ok, true);
     assert.equal(store.balance(user1), 10000);
 
     // User 1 attempts to claim again: returns alreadyCredited without double crediting
-    const claim1Again = store.verifyAndClaimInstaPayTopup(user1, topup1.id, "01011112222");
+    const claim1Again = store.verifyAndClaimInstaPayTopup(user1, topup1.id, "محمد احمد");
     assert.equal(claim1Again.alreadyCredited, true);
     assert.equal(store.balance(user1), 10000); // Balance stays 10000
 
     // Attacker tries to claim the same transfer: REJECTED!
-    const claim2 = store.verifyAndClaimInstaPayTopup(user2, topup2.id, "01011112222");
+    const claim2 = store.verifyAndClaimInstaPayTopup(user2, topup2.id, "محمد احمد");
     assert.equal(claim2.ok, false);
     assert.equal(store.balance(user2), 0); // Attacker gets 0!
   } finally {
