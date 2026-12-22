@@ -557,7 +557,7 @@ class SmsWebhookServer {
             const senderDetail = parsed.senderName
               ? `👤 اسم المحوِّل: ${parsed.rawSenderName || parsed.senderName}`
               : `📱 رقم المحول: ${parsed.senderPhone}`;
-            const providerName = parsed.provider === "etisalat_cash" ? "e& money (اتصالات كاش)" : "المحفظة الإلكترونية";
+            const providerName = parsed.provider === "instapay" ? "إنستاباي (InstaPay)" : "المحفظة الإلكترونية";
 
             const notification = [
               "🎉 تم تأكيد استلام تحويلك بنجاح!",
@@ -565,7 +565,6 @@ class SmsWebhookServer {
               `💵 المبلغ المضاف: ${amountEgp} جنيه`,
               `📱 وسيلة الدفع: ${providerName}`,
               senderDetail,
-              `🧾 كود العملية: ${parsed.trxId.replace(/^\w+_/, "")}`,
               `💰 رصيدك الحالي: ${balanceEgp} جنيه`,
             ].join("\n");
 

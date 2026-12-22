@@ -1439,9 +1439,8 @@ async function handleStateMessage(api, store, superAdmins, chatId, from, state, 
       const trxId = topup.transfer?.trx_id ? topup.transfer.trx_id.replace(/^[^_]+_/, "") : "مكتمل";
       const lines = [
         `💵 المبلغ المضاف: **${formatMoney(topup.amount_piasters)}**`,
-        `📱 وسيلة الدفع: e& money (اتصالات كاش)`,
+        `📱 وسيلة الدفع: المحفظة الإلكترونية`,
         senderPhone ? `📱 رقم المحول: ${senderPhone}` : "",
-        `🧾 كود العملية: ${trxId}`,
         `💰 رصيدك الحالي: **${formatMoney(topup.balance)}**`,
       ].filter(Boolean);
       await api.sendMessage(chatId, panel("🎉 تم شحن رصيدك بنجاح!", lines), {
@@ -1456,14 +1455,14 @@ async function handleStateMessage(api, store, superAdmins, chatId, from, state, 
       : "";
     const lines = [
       `💵 المبلغ المطلوب تحويله بالضبط: **${formatMoney(topup.amount_piasters)}**`,
-      `📱 رقم المحفظة / e& money: \`${receiver}\`${registeredPhoneLine}`,
+      `📱 رقم المحفظة: \`${receiver}\`${registeredPhoneLine}`,
       "",
-      "📌 خطوات إتمام الشحن والتأكيد برقم الموبايل:",
-      "1. قم بتحويل المبلغ المحدد أعلاه بالضبط إلى رقم المحفظة عبر e& money.",
-      "2. بعد إتمام التحويل، **أرسل رقم الموبايل الذي حوّلت منه فقط** (مثال: `01012345678`) هنا في المحادثة مباشرة.",
-      "3. سيقوم البوت بمطابقة رسالة e& money وإضافة رصيدك فوراً في ثوانٍ (حتى لو تم التحويل قبل إنشاء الطلب بـ 5 دقائق).",
+      "📌 خطوات إتمام الشحن:",
+      "1. حوّل المبلغ المحدد أعلاه من أي محفظة إلكترونية إلى رقم المحفظة.",
+      "2. بعد التحويل، **أرسل رقم الموبايل الذي حوّلت منه فقط** (مثال: `01012345678`) هنا في المحادثة.",
+      "3. سيتم التحقق من التحويل وإضافة الرصيد إلى حسابك فوراً.",
     ];
-    await api.sendMessage(chatId, panel("📱 شحن رصيد فوري عبر e& money", lines), {
+    await api.sendMessage(chatId, panel("📱 شحن رصيد عبر المحفظة الإلكترونية", lines), {
       parse_mode: "Markdown",
       reply_markup: {
         inline_keyboard: [
