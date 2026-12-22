@@ -745,7 +745,7 @@ async function showStatement(api, store, chatId, userId, messageId = null) {
   if (deposits.length) {
     for (const d of deposits) {
       const dateStr = formatDateTime(d.created_at);
-      const noteStr = d.note || "شحن رصيد";
+      const noteStr = escMd(d.note || "شحن رصيد");
       lines.push(`│ ➕ **${formatMoney(d.amount_piasters)}**`);
       lines.push(`│   📅 التاريخ: ${dateStr}`);
       lines.push(`│   📝 التفاصيل: ${noteStr}`);
@@ -786,7 +786,7 @@ async function showOrders(api, store, chatId, userId, messageId = null) {
     for (const order of orders) {
       const statusBadge = order.status === "completed" ? "🟢 مكتمل" : order.status === "awaiting_delivery" ? "⏳ قيد التنفيذ" : `⚪ ${order.status}`;
       const dateStr = formatDateTime(order.created_at);
-      lines.push(`◈ **طلب #${order.id}** ╏ ${order.product_title || "اشتراك رقمي"}`);
+      lines.push(`◈ **طلب #${order.id}** ╏ ${escMd(order.product_title || "اشتراك رقمي")}`);
       lines.push(`   💵 القيمة: **${formatMoney(order.total_piasters)}**`);
       lines.push(`   📅 التاريخ: ${dateStr}`);
       lines.push(`   📊 الحالة: ${statusBadge}`);

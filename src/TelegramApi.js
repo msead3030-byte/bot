@@ -85,7 +85,8 @@ class TelegramApi {
 
   async request(method, payload = {}, options = {}) {
     const attempts = Math.max(1, Number(options.attempts || process.env.TG_REQUEST_MAX_ATTEMPTS || 2));
-    for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    let retriedPlain = false;
+    for (let attempt = 1; attempt <= attempts + (retriedPlain ? 1 : 0); attempt += 1) {
       await this._pace(payload.chat_id);
       let response;
       try {
@@ -110,6 +111,13 @@ class TelegramApi {
         continue;
       }
       if (response.status === 400 && /message is not modified/i.test(data.description || "")) return true;
+      if (response.status === 400 && /can't parse entities/i.test(data.description || "") && payload.parse_mode && !retriedPlain) {
+        retriedPlain = true;
+        const plainPayload = { ...payload };
+        delete plainPayload.parse_mode;
+        payload = plainPayload;
+        continue;
+      }
       if (response.status >= 500 && attempt < attempts) {
         await sleep(350 * attempt);
         continue;
