@@ -69,6 +69,8 @@ function migrate(db) {
       fulfillment_type TEXT NOT NULL,
       status TEXT NOT NULL DEFAULT 'draft',
       delivery_template_json TEXT NOT NULL DEFAULT '',
+      discount_price_piasters INTEGER,
+      discount_ends_at TEXT,
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL,
       FOREIGN KEY (merchant_id) REFERENCES merchants(telegram_id)
@@ -228,6 +230,14 @@ function migrate(db) {
 
   if (!columnExists(db, "sms_transfers", "payment_method")) {
     db.exec("ALTER TABLE sms_transfers ADD COLUMN payment_method TEXT NOT NULL DEFAULT 'wallet'");
+  }
+
+  if (!columnExists(db, "products", "discount_price_piasters")) {
+    db.exec("ALTER TABLE products ADD COLUMN discount_price_piasters INTEGER");
+  }
+
+  if (!columnExists(db, "products", "discount_ends_at")) {
+    db.exec("ALTER TABLE products ADD COLUMN discount_ends_at TEXT");
   }
 
   db.exec(`

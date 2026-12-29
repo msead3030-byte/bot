@@ -233,11 +233,12 @@ function homeKeyboard(isStaff = false, lang = "ar") {
         { text: isAr ? "💼 المحفظة" : "💼 Wallet", callback_data: "main:wallet" },
       ],
       [
-        { text: isAr ? "🌐 اللغة" : "🌐 Language", callback_data: "main:language" },
+        { text: isAr ? "📖 شرح البوت" : "📖 Bot Guide", callback_data: "main:guide" },
         { text: isAr ? "➕ المزيد" : "➕ More", callback_data: "main:more" },
       ],
       [
-        adminContactButton(isAr ? "💬 الدعم الفني والمساعدة" : "💬 Support & Help"),
+        { text: isAr ? "🌐 اللغة" : "🌐 Language", callback_data: "main:language" },
+        adminContactButton(isAr ? "💬 الدعم الفني" : "💬 Support"),
       ],
       ...(isStaff ? [[{ text: isAr ? "⚙️ لوحة الإدارة والتحكم" : "⚙️ Admin Terminal", callback_data: "main:admin" }]] : []),
     ],
@@ -358,10 +359,11 @@ function productListKeyboard(products) {
   return { inline_keyboard: rows };
 }
 
-function productActions(product, isAvailable = true) {
+function productActions(product, isAvailable = true, effectivePricePiasters = null) {
   const rows = [];
+  const btnPrice = effectivePricePiasters != null ? effectivePricePiasters : product.price_piasters;
   if (isAvailable) {
-    rows.push([{ text: `💳 شراء الآن ╏ ${formatMoney(product.price_piasters)}`, callback_data: `buy:${product.id}` }]);
+    rows.push([{ text: `🛒 شراء الآن ╏ ${formatMoney(btnPrice)}`, callback_data: `buy:${product.id}` }]);
   }
   rows.push([
     { text: "👈 عودة للمتجر", callback_data: "main:shop" },
@@ -486,16 +488,31 @@ async function showDirectPaymentMenu(api, store, chatId, userId, product, quanti
   });
 }
 
-function merchantProductKeyboard(product) {
+function merchantProductKeyboard(product, isDiscountActive = false) {
   const rows = [];
   if (product.fulfillment_type === "ready_stock") {
     rows.push([{ text: "➕ إضافة مخزون", callback_data: `merchant:add_stock:${product.id}` }]);
     rows.push([{ text: `👁️ عرض وحذف المخزون (${product.available_stock || 0})`, callback_data: `merchant:view_stock:${product.id}:0` }]);
     rows.push([{ text: "🗑️ مسح كل المخزون المتاح", callback_data: `merchant:clear_stock_confirm:${product.id}` }]);
   }
-  rows.push([{ text: "✏️ تعديل السعر", callback_data: `merchant:edit_price:${product.id}` }]);
+  rows.push([
+    { text: "✏️ تعديل الاسم", callback_data: `merchant:edit_title:${product.id}` },
+    { text: "✏️ تعديل السعر", callback_data: `merchant:edit_price:${product.id}` },
+  ]);
+  rows.push([
+    { text: "✏️ تعديل الوصف", callback_data: `merchant:edit_desc:${product.id}` },
+    { text: "🏷️ تعديل التصنيف", callback_data: `merchant:edit_category:${product.id}` },
+  ]);
+  if (isDiscountActive) {
+    rows.push([
+      { text: "🔥 تعديل الخصم المؤقت", callback_data: `merchant:set_discount:${product.id}` },
+      { text: "❌ إلغاء الخصم", callback_data: `merchant:clear_discount:${product.id}` },
+    ]);
+  } else {
+    rows.push([{ text: "🔥 عمل خصم مؤقت لمدة محددة", callback_data: `merchant:set_discount:${product.id}` }]);
+  }
   rows.push([{ text: product.status === "active" ? "⏸️ إيقاف المنتج" : "▶️ تفعيل المنتج", callback_data: `merchant:toggle:${product.id}` }]);
-  rows.push([{ text: "🗑️ أرشفة المنتج", callback_data: `merchant:delete:${product.id}` }]);
+  rows.push([{ text: "🗑️ حذف / أرشفة المنتج", callback_data: `merchant:delete:${product.id}` }]);
   rows.push([{ text: "👈 عودة لمنتجاتي", callback_data: "merchant:products" }]);
   return { inline_keyboard: rows };
 }
@@ -561,32 +578,109 @@ function homeText(store, userId, from = {}) {
 
 function productText(store, userId, product) {
   const price = store.effectivePrice(userId, product);
-  let stockLine = "";
-  let deliveryLine = "";
-  if (product.fulfillment_type === "ready_stock") {
-    const count = product.available_stock || 0;
-    stockLine = `◈ الـمـخـزون ╏ ${renderCyberStockBar(count)}`;
-    deliveryLine = `◈ نـوع الـتـسـلـيـم ╏ ⚡ تسليم فوري وتلقائي (Ready Stock)`;
-  } else {
-    stockLine = `◈ الـمـخـزون ╏ 🟢 متاح حسب الطلب`;
-    deliveryLine = `◈ نـوع الـتـسـلـيـم ╏ 🛠️ تسليم بمساعدة التاجر (تنفيذ سريع)`;
-  }
+  const origPrice = Number(product.price_piasters || 0);
+  const hasTimedDiscount = store.isDiscountActive(product) && price < origPrice;
+  const weeklySold = typeof store.getWeeklySoldCount === "function" ? store.getWeeklySoldCount(product.id) : 0;
 
   const lines = [
-    `╔══════════════════════════════╗`,
-    `  📦 ${product.title}`,
-    `╚══════════════════════════════╝`,
+    `📦 **${escMd(product.title)}**`,
     "",
-    `◈ الـقـسـم ╏ 🏷️ ${product.category}`,
-    `◈ الـسـعـر ╏ 💵 **${formatMoney(price)}**`,
-    stockLine,
-    deliveryLine,
-    "",
-    `╭─[ 📝 الـمـواصـفـات والـتـفـاصـيـل ]────────`,
-    `│ ${product.description || "لا يوجد وصف إضافي مضاف لهذا المنتج."}`,
-    `╰─────────────────────────────────`,
   ];
+
+  if (hasTimedDiscount) {
+    lines.push(`💰 السعر: **${formatMoney(price)}** للقطعة (بدلاً من ${formatMoney(origPrice)})`);
+    lines.push(`🔥 **خصم مؤقت** حتى: ${formatDateTime(product.discount_ends_at)}`);
+  } else {
+    lines.push(`💰 السعر: **${formatMoney(price)}** للقطعة`);
+  }
+
+  if (product.fulfillment_type === "ready_stock") {
+    const count = product.available_stock || 0;
+    lines.push(`📦 المتوفر: **${count}**`);
+  } else {
+    lines.push(`📦 المتوفر: **حسب الطلب**`);
+  }
+
+  if (weeklySold > 0) {
+    lines.push(`🔥 اتباع منه **${weeklySold}** الأسبوع ده`);
+  }
+
+  lines.push(`🏷️ القسم: ${escMd(product.category || "عام")}`);
+  lines.push("");
+
+  if (product.description) {
+    lines.push(`📝 **المميزات والتفاصيل:**`);
+    lines.push("");
+    lines.push(escMd(product.description));
+    lines.push("");
+  }
+
+  if (product.fulfillment_type === "ready_stock") {
+    lines.push(`🚀 التسليم تلقائي فوري بعد تأكيد الدفع`);
+  } else {
+    lines.push(`🛠️ تسليم يدوي سريع بعد تأكيد الدفع`);
+  }
+
   return lines.join("\n");
+}
+
+async function showGuide(api, store, chatId, userId, messageId = null) {
+  const lang = store.getUserLanguage(userId);
+  const isAr = lang === "ar";
+  const lines = isAr
+    ? [
+        "🛒 **طريقة الشراء من البوت:**",
+        "1. اضغط على «تصفح المنتجات» واختر المنتج المناسب لك.",
+        "2. راجع السعر والمميزات والمخزون المتاح ثم اضغط «شراء الآن».",
+        "3. حدّد الكمية وادفع من رصيد محفظتك أو بالتحويل المباشر.",
+        "4. المنتجات الفورية تُسلَّم تلقائياً بعد تأكيد الدفع مباشرة.",
+        "",
+        "💳 **طريقة شحن الرصيد:**",
+        "1. اضغط على «المحفظة» ثم «شحن الرصيد».",
+        "2. **المحفظة الإلكترونية:** حوّل المبلغ من أي محفظة إلى الرقم الظاهر، ثم أرسل **رقم الموبايل المحوَّل منه فقط**.",
+        "3. **إنستاباي (InstaPay):** حوّل المبلغ إلى رقم المحفظة الظاهر، ثم أرسل **الاسم الثنائي** لحسابك في إنستاباي.",
+        "4. يتم التحقق من التحويل وإضافة الرصيد تلقائياً فوراً.",
+        "",
+        "📖 **دليل الاختصارات:**",
+        "• M = شهر · Y = سنة",
+        "• FW = ضمان كامل المدة",
+        "• 3W = ضمان 3 أيام",
+        "• NW = بدون ضمان",
+      ]
+    : [
+        "🛒 **How to buy:**",
+        "1. Tap «Browse Products» and select a product.",
+        "2. Review price, details, and stock, then tap «Buy Now».",
+        "3. Choose quantity and pay with wallet balance or direct transfer.",
+        "4. Ready-stock items are delivered automatically once confirmed.",
+        "",
+        "💳 **How to top up:**",
+        "1. Go to «Wallet» then «Top-up».",
+        "2. **E-Wallet:** Transfer to the shown wallet number and send your **sender mobile number only**.",
+        "3. **InstaPay:** Transfer to the shown wallet number and send your **full two-word InstaPay name**.",
+        "4. Transfers are verified and credited automatically.",
+        "",
+        "📖 **Shortcuts Guide:**",
+        "• M = Month · Y = Year",
+        "• FW = Full-duration warranty",
+        "• 3W = 3-day warranty",
+        "• NW = No warranty",
+      ];
+
+  const keyboard = {
+    inline_keyboard: [
+      [
+        { text: isAr ? "🛒 تصفح المنتجات" : "🛒 Browse Products", callback_data: "main:shop" },
+        { text: isAr ? "⚡ شحن الرصيد" : "⚡ Top-up", callback_data: "main:topup" },
+      ],
+      [{ text: isAr ? "🏠 القائمة الرئيسية" : "🏠 Main Menu", callback_data: "main:home" }],
+    ],
+  };
+
+  await safeEditOrSend(api, chatId, messageId, panel(isAr ? "📖 شرح البوت ودليل الاستخدام" : "📖 Bot Guide", lines), {
+    parse_mode: "Markdown",
+    reply_markup: keyboard,
+  });
 }
 
 async function safeEditOrSend(api, chatId, messageId, text, options = {}) {
@@ -1849,7 +1943,57 @@ async function handleStateMessage(api, store, superAdmins, chatId, from, state, 
     await api.sendMessage(chatId, panel("✏️ تم تحديث السعر بنجاح", [
       `المنتج: #${product.id} ${product.title}`,
       `السعر الجديد: ${formatMoney(product.price_piasters)}`,
-    ]), { reply_markup: homeKeyboard(true) });
+    ]), { reply_markup: merchantProductKeyboard(product, store.isDiscountActive(product)) });
+    return;
+  }
+
+  if (state.state === "merchant_edit_title") {
+    const product = store.updateProductDetails(userId, state.data.productId, { title: text });
+    store.clearState(userId);
+    await api.sendMessage(chatId, panel("✏️ تم تحديث اسم المنتج", [
+      `المنتج: #${product.id} ${product.title}`,
+    ]), { reply_markup: merchantProductKeyboard(product, store.isDiscountActive(product)) });
+    return;
+  }
+
+  if (state.state === "merchant_edit_desc") {
+    const product = store.updateProductDetails(userId, state.data.productId, { description: text });
+    store.clearState(userId);
+    await api.sendMessage(chatId, panel("✏️ تم تحديث وصف المنتج", [
+      `المنتج: #${product.id} ${product.title}`,
+      "",
+      product.description,
+    ]), { reply_markup: merchantProductKeyboard(product, store.isDiscountActive(product)) });
+    return;
+  }
+
+  if (state.state === "merchant_edit_category") {
+    const product = store.updateProductDetails(userId, state.data.productId, { category: text });
+    store.clearState(userId);
+    await api.sendMessage(chatId, panel("🏷️ تم تحديث تصنيف المنتج", [
+      `المنتج: #${product.id} ${product.title}`,
+      `التصنيف الجديد: ${product.category}`,
+    ]), { reply_markup: merchantProductKeyboard(product, store.isDiscountActive(product)) });
+    return;
+  }
+
+  if (state.state === "merchant_set_discount") {
+    const parts = String(text || "").trim().split(/\s+/);
+    if (parts.length < 2) {
+      await api.sendMessage(chatId, "⚠️ أرسل السعر بعد الخصم ثم عدد الساعات (مثال: `80 24` يعني 80 جنيه لمدة 24 ساعة):", { parse_mode: "Markdown" });
+      return;
+    }
+    const discPiasters = parseMoneyToPiasters(parts[0]);
+    const hours = Number(parts[1]);
+    const product = store.setProductDiscount(userId, state.data.productId, discPiasters, hours);
+    store.clearState(userId);
+    await api.sendMessage(chatId, panel("🔥 تم تفعيل الخصم المؤقت بنجاح!", [
+      `المنتج: #${product.id} ${product.title}`,
+      `السعر الأصلي: ${formatMoney(product.price_piasters)}`,
+      `السعر بعد الخصم: ${formatMoney(product.discount_price_piasters)}`,
+      `المدة: ${hours} ساعة`,
+      `ينتهي في: ${formatDateTime(product.discount_ends_at)}`,
+    ]), { reply_markup: merchantProductKeyboard(product, store.isDiscountActive(product)) });
     return;
   }
 
@@ -2337,6 +2481,7 @@ async function handleCallback(api, store, superAdmins, query) {
   if (data === "main:shop") { await showShop(api, store, chatId, messageId); return; }
   if (data === "main:wallet" || data === "main:balance") { await showWallet(api, store, chatId, userId, messageId); return; }
   if (data === "main:more") { await showMoreMenu(api, store, chatId, userId, messageId); return; }
+  if (data === "main:guide") { await showGuide(api, store, chatId, userId, messageId); return; }
   if (data === "main:statement") { await showStatement(api, store, chatId, userId, messageId); return; }
   if (data === "main:orders") { await showOrders(api, store, chatId, userId, messageId); return; }
   if (data === "main:account") { await showAccount(api, store, chatId, userId, from, messageId); return; }
@@ -2629,7 +2774,11 @@ async function handleCallback(api, store, superAdmins, query) {
       return;
     }
     const isAvailable = product.status === "active" && (product.fulfillment_type !== "ready_stock" || product.available_stock > 0);
-    await safeEditOrSend(api, chatId, messageId, productText(store, userId, product), { reply_markup: productActions(product, isAvailable) });
+    const effPrice = store.effectivePrice(userId, product);
+    await safeEditOrSend(api, chatId, messageId, productText(store, userId, product), {
+      parse_mode: "Markdown",
+      reply_markup: productActions(product, isAvailable, effPrice),
+    });
     return;
   }
 
@@ -2895,13 +3044,16 @@ async function handleCallback(api, store, superAdmins, query) {
       await safeEditOrSend(api, chatId, messageId, "⚠️ المنتج غير موجود.", { reply_markup: adminKeyboard(stf.isSuperAdmin) });
       return;
     }
+    const discActive = store.isDiscountActive(product);
     await safeEditOrSend(api, chatId, messageId, panel("📦 تفاصيل المنتج والإدارة", [
       `المنتج: #${product.id} ${product.title}`,
+      `التصنيف: ${product.category || "عام"}`,
       `الحالة: ${product.status === "active" ? "🟢 نشط (معروض)" : "🔴 موقوف"}`,
       `نوع التسليم: ${product.fulfillment_type === "ready_stock" ? "⚡ فوري" : "🛠️ بمساعدة"}`,
-      `السعر الحالي: ${formatMoney(product.price_piasters)}`,
+      `السعر الأصلي: ${formatMoney(product.price_piasters)}`,
+      discActive ? `🔥 خصم مؤقت: ${formatMoney(product.discount_price_piasters)} (ينتهي: ${formatDateTime(product.discount_ends_at)})` : "",
       product.fulfillment_type === "ready_stock" ? `المخزون المتاح: ${product.available_stock || 0} قطعة` : "",
-    ]), { reply_markup: merchantProductKeyboard(product) });
+    ]), { reply_markup: merchantProductKeyboard(product, discActive) });
     return;
   }
 
@@ -3061,15 +3213,18 @@ async function handleCallback(api, store, superAdmins, query) {
       await safeEditOrSend(api, chatId, messageId, "⚠️ المنتج غير موجود.", { reply_markup: adminKeyboard(stf.isSuperAdmin) });
       return;
     }
-    await safeEditOrSend(api, chatId, messageId, panel("⚠️ تأكيد أرشفة المنتج", [
+    await safeEditOrSend(api, chatId, messageId, panel("⚠️ تأكيد حذف / أرشفة المنتج", [
       `المنتج: #${product.id} ${product.title}`,
       `السعر: ${formatMoney(product.price_piasters)}`,
       "",
-      "هل أنت متأكد من إيقاف وإخفاء هذا المنتج؟ سيتم الاحتفاظ بالطلبات والسجل.",
+      "اختر الإجراء المطلوب:",
+      "• **أرشفة:** إخفاء المنتج من المتجر مع الاحتفاظ بكل الطلبات.",
+      "• **حذف نهائي:** يحذف المنتج ومخزونه نهائياً (إذا لم توجد عليه طلبات سابقة).",
     ]), {
       reply_markup: {
         inline_keyboard: [
-          [{ text: "🗑️ نعم، أرشفة المنتج", callback_data: `merchant:confirm_delete:${productId}` }],
+          [{ text: "🗑️ حذف نهائي", callback_data: `merchant:confirm_hard_delete:${productId}` }],
+          [{ text: "📦 أرشفة فقط", callback_data: `merchant:confirm_delete:${productId}` }],
           [{ text: "❌ لا، رجوع", callback_data: `merchant:product:${productId}` }],
         ]
       }
@@ -3080,7 +3235,68 @@ async function handleCallback(api, store, superAdmins, query) {
   if (data.startsWith("merchant:confirm_delete:")) {
     const productId = Number(data.split(":")[2]);
     const product = store.deleteProduct(userId, productId);
-    await safeEditOrSend(api, chatId, messageId, panel("🗑️ تم أرشفة المنتج", [`المنتج #${product.id} لم يعد معروضاً للبيع، مع الاحتفاظ بالطلبات والسجل.`]), { reply_markup: adminKeyboard(stf.isSuperAdmin) });
+    await safeEditOrSend(api, chatId, messageId, panel("📦 تم أرشفة المنتج", [`المنتج #${product.id} لم يعد معروضاً للبيع، مع الاحتفاظ بالطلبات والسجل.`]), { reply_markup: adminKeyboard(stf.isSuperAdmin) });
+    return;
+  }
+
+  if (data.startsWith("merchant:confirm_hard_delete:")) {
+    const productId = Number(data.split(":")[2]);
+    const res = store.hardDeleteProduct(userId, productId);
+    if (res.deleted) {
+      await safeEditOrSend(api, chatId, messageId, panel("🗑️ تم حذف المنتج نهائياً", [`تم حذف المنتج #${res.deletedId} (${res.title}) ومخزونه المتاح بنجاح.`]), { reply_markup: adminKeyboard(stf.isSuperAdmin) });
+    } else {
+      await safeEditOrSend(api, chatId, messageId, panel("📦 تم أرشفة المنتج بدلاً من حذفه", [`المنتج #${res.product.id} مرتبط بطلبات سابقة، لذا تم إخفاؤه من المتجر لحفظ سجل الطلبات.`]), { reply_markup: adminKeyboard(stf.isSuperAdmin) });
+    }
+    return;
+  }
+
+  if (data.startsWith("merchant:edit_title:")) {
+    const productId = Number(data.split(":")[2]);
+    store.setState(userId, "merchant_edit_title", { productId });
+    await safeEditOrSend(api, chatId, messageId, "✏️ أرسل الاسم الجديد للمنتج:", { reply_markup: { inline_keyboard: [[{ text: "❌ إلغاء", callback_data: "flow:cancel" }]] } });
+    return;
+  }
+
+  if (data.startsWith("merchant:edit_desc:")) {
+    const productId = Number(data.split(":")[2]);
+    store.setState(userId, "merchant_edit_desc", { productId });
+    await safeEditOrSend(api, chatId, messageId, "📝 أرسل الوصف والمميزات الجديدة للمنتج:", { reply_markup: { inline_keyboard: [[{ text: "❌ إلغاء", callback_data: "flow:cancel" }]] } });
+    return;
+  }
+
+  if (data.startsWith("merchant:edit_category:")) {
+    const productId = Number(data.split(":")[2]);
+    store.setState(userId, "merchant_edit_category", { productId });
+    await safeEditOrSend(api, chatId, messageId, "🏷️ أرسل التصنيف الجديد للمنتج (مثال: AI Tools / Design):", { reply_markup: { inline_keyboard: [[{ text: "❌ إلغاء", callback_data: "flow:cancel" }]] } });
+    return;
+  }
+
+  if (data.startsWith("merchant:set_discount:")) {
+    const productId = Number(data.split(":")[2]);
+    const product = store.getProduct(productId);
+    if (!product || (product.merchant_id !== userId && !stf.isSuperAdmin)) {
+      await safeEditOrSend(api, chatId, messageId, "⚠️ المنتج غير موجود.", { reply_markup: adminKeyboard(stf.isSuperAdmin) });
+      return;
+    }
+    store.setState(userId, "merchant_set_discount", { productId });
+    await safeEditOrSend(api, chatId, messageId, panel("🔥 عمل خصم مؤقت على المنتج", [
+      `المنتج: #${product.id} ${product.title}`,
+      `السعر الحالي: ${formatMoney(product.price_piasters)}`,
+      "",
+      "أرسل **السعر بعد الخصم** ثم **عدد الساعات** مفصولين بمسافة:",
+      "مثال: `80 24` (يعني 80 جنيه لمدة 24 ساعة)",
+      "مثال: `75 48` (يعني 75 جنيه لمدة يومين)",
+    ]), { parse_mode: "Markdown", reply_markup: { inline_keyboard: [[{ text: "❌ إلغاء", callback_data: "flow:cancel" }]] } });
+    return;
+  }
+
+  if (data.startsWith("merchant:clear_discount:")) {
+    const productId = Number(data.split(":")[2]);
+    const product = store.clearProductDiscount(userId, productId);
+    await safeEditOrSend(api, chatId, messageId, panel("✅ تم إلغاء الخصم المؤقت", [
+      `المنتج: #${product.id} ${product.title}`,
+      `عاد السعر إلى: ${formatMoney(product.price_piasters)}`,
+    ]), { reply_markup: merchantProductKeyboard(product, false) });
     return;
   }
 

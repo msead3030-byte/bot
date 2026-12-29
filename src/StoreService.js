@@ -1266,6 +1266,72 @@ class StoreService {
     return this.getProduct(product.id);
   }
 
+  updateProductDetails(merchantId, productId, updates = {}) {
+    const { product } = this.assertProductManager(merchantId, productId);
+    const title = updates.title !== undefined ? cleanText(updates.title, 180) : product.title;
+    if (!title) throw new Error("اسم المنتج لا يمكن أن يكون فارغاً.");
+    const category = updates.category !== undefined ? cleanText(updates.category, 120) : product.category;
+    const description = updates.description !== undefined ? cleanText(updates.description, 2000) : product.description;
+    const pricePiasters = updates.pricePiasters !== undefined
+      ? assertPositivePiasters(updates.pricePiasters, "Product price")
+      : product.price_piasters;
+    this.db.prepare(`
+      UPDATE products
+      SET title = ?, category = ?, description = ?, price_piasters = ?, updated_at = ?
+      WHERE id = ?
+    `).run(title, category || "Digital", description, pricePiasters, nowIso(), product.id);
+    return this.getProduct(product.id);
+  }
+
+  isDiscountActive(product) {
+    if (!product) return false;
+    const discPrice = Number(product.discount_price_piasters || 0);
+    const origPrice = Number(product.price_piasters || 0);
+    if (!discPrice || discPrice <= 0 || discPrice >= origPrice) return false;
+    if (!product.discount_ends_at) return false;
+    const endsMs = new Date(product.discount_ends_at).getTime();
+    return Number.isFinite(endsMs) && endsMs > Date.now();
+  }
+
+  setProductDiscount(merchantId, productId, discountPricePiasters, durationHours) {
+    const { product } = this.assertProductManager(merchantId, productId);
+    const discPrice = assertPositivePiasters(discountPricePiasters, "Discount price");
+    if (discPrice >= Number(product.price_piasters)) {
+      throw new Error("سعر الخصم يجب أن يكون أقل من السعر الأصلي للمنتج.");
+    }
+    const hours = Number(durationHours);
+    if (!Number.isFinite(hours) || hours <= 0 || hours > 24 * 365) {
+      throw new Error("مدة الخصم يجب أن تكون عدداً صحيحاً من الساعات (مثال: 24 أو 48).");
+    }
+    const endsAt = new Date(Date.now() + hours * 60 * 60 * 1000).toISOString();
+    this.db.prepare(`
+      UPDATE products
+      SET discount_price_piasters = ?, discount_ends_at = ?, updated_at = ?
+      WHERE id = ?
+    `).run(discPrice, endsAt, nowIso(), product.id);
+    return this.getProduct(product.id);
+  }
+
+  clearProductDiscount(merchantId, productId) {
+    const { product } = this.assertProductManager(merchantId, productId);
+    this.db.prepare(`
+      UPDATE products
+      SET discount_price_piasters = NULL, discount_ends_at = NULL, updated_at = ?
+      WHERE id = ?
+    `).run(nowIso(), product.id);
+    return this.getProduct(product.id);
+  }
+
+  getWeeklySoldCount(productId) {
+    const sevenDaysAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
+    const row = this.db.prepare(`
+      SELECT COALESCE(SUM(quantity), 0) AS sold
+      FROM orders
+      WHERE product_id = ? AND status != 'cancelled' AND created_at >= ?
+    `).get(Number(productId), sevenDaysAgo);
+    return Number(row?.sold || 0);
+  }
+
   addStock(merchantId, productId, items = []) {
     const { product } = this.assertProductManager(merchantId, productId);
     if (product.fulfillment_type !== "ready_stock") throw new Error("Only ready-stock products can receive stock.");
@@ -1334,6 +1400,21 @@ class StoreService {
     return this.getProduct(product.id);
   }
 
+  hardDeleteProduct(merchantId, productId) {
+    const { product } = this.assertProductManager(merchantId, productId);
+    const orderCount = Number(this.db.prepare("SELECT COUNT(*) AS c FROM orders WHERE product_id = ?").get(product.id)?.c || 0);
+    if (orderCount > 0) {
+      this.db.prepare("UPDATE products SET status = 'archived', updated_at = ? WHERE id = ?").run(nowIso(), product.id);
+      return { deleted: false, archived: true, product: this.getProduct(product.id) };
+    }
+    this.db.transaction(() => {
+      this.db.prepare("DELETE FROM stock_items WHERE product_id = ?").run(product.id);
+      this.db.prepare("DELETE FROM user_price_overrides WHERE product_id = ?").run(product.id);
+      this.db.prepare("DELETE FROM products WHERE id = ?").run(product.id);
+    })();
+    return { deleted: true, archived: false, deletedId: product.id, title: product.title };
+  }
+
   getUserPriceOverride(userId, productId) {
     return this.db.prepare("SELECT * FROM user_price_overrides WHERE user_id = ? AND product_id = ?")
       .get(String(userId), Number(productId)) || null;
@@ -1361,7 +1442,9 @@ class StoreService {
 
   effectivePrice(userId, product) {
     const override = userId ? this.getUserPriceOverride(userId, product.id) : null;
-    return override ? Number(override.price_piasters) : Number(product.price_piasters);
+    if (override) return Number(override.price_piasters);
+    if (this.isDiscountActive(product)) return Number(product.discount_price_piasters);
+    return Number(product.price_piasters);
   }
 
   purchase(userId, productId, options = {}) {
