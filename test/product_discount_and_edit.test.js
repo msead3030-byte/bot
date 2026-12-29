@@ -128,6 +128,8 @@ test("hardDeleteProduct removes product without orders and archives product with
     assert.equal(resB.deleted, false);
     assert.equal(resB.archived, true);
     assert.equal(store.getProduct(pB.id).status, "archived");
+    assert.equal(store.listProducts().some((p) => p.id === pB.id), false);
+    assert.equal(store.listMerchantProducts("100").some((p) => p.id === pB.id), false);
   } finally {
     cleanup();
   }

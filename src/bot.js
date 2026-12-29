@@ -214,9 +214,12 @@ async function sendMandatoryJoinPrompt(api, store, chatId, userId, messageId = n
 }
 
 function replyMenuKeyboard(isStaff = false, lang = "ar") {
+  const isAr = lang === "ar";
   const keyboard = [
-    [{ text: t("btn_products", lang) }, { text: t("btn_wallet", lang) }],
-    [{ text: t("btn_language", lang) }, { text: t("btn_more", lang) }],
+    [
+      { text: isAr ? "🏠 الرئيسية" : "🏠 Home" },
+      { text: isAr ? "🛍️ المنتجات" : "🛍️ Products" },
+    ],
   ];
   if (isStaff) {
     keyboard.push([{ text: t("btn_admin_panel", lang) }]);
@@ -2312,15 +2315,18 @@ async function handleMessage(api, store, superAdmins, message) {
     }
   }
 
-  // التعامل مع الأزرار الثابتة بالأسفل (Reply Keyboards)
-  if (text === t("btn_products", "ar") || text === t("btn_products", "en") || text.includes("المنتجات") || text.includes("Products")) { store.clearState(userId); await showShop(api, store, chatId); return; }
-  if (text === t("btn_wallet", "ar") || text === t("btn_wallet", "en") || text.includes("المحفظة") || text.includes("Wallet")) { store.clearState(userId); await showWallet(api, store, chatId, userId); return; }
+  // التعامل مع أوامر القائمة السفلية (Menu) والأزرار الثابتة
+  const cmd = text.split(/\s+/)[0].split("@")[0].toLowerCase();
+  if (cmd === "/menu" || text === "🏠 الرئيسية" || text === "🏠 Home" || text === "الرئيسية") { store.clearState(userId); await showHome(api, store, superAdmins, chatId, from); return; }
+  if (cmd === "/shop" || text === t("btn_products", "ar") || text === t("btn_products", "en") || text === "🛍️ المنتجات" || text === "🛍️ Products" || text.includes("المنتجات") || text.includes("Products")) { store.clearState(userId); await showShop(api, store, chatId); return; }
+  if (cmd === "/wallet" || text === t("btn_wallet", "ar") || text === t("btn_wallet", "en") || text.includes("المحفظة") || text.includes("Wallet")) { store.clearState(userId); await showWallet(api, store, chatId, userId); return; }
+  if (cmd === "/profile" || text === t("btn_account", "ar") || text === t("btn_account", "en") || text.includes("الملف الشخصي") || text.includes("حسابي")) { store.clearState(userId); await showAccount(api, store, chatId, userId, from); return; }
+  if (cmd === "/support" || text === t("btn_contact_admin", "ar") || text === t("btn_contact_admin", "en") || text.includes("الدعم الفني") || text.includes("التواصل مع الأدمن")) { store.clearState(userId); await showContactAdmin(api, store, chatId); return; }
+  if (cmd === "/guide" || text.includes("شرح البوت")) { store.clearState(userId); await showGuide(api, store, chatId, userId); return; }
   if (text === t("btn_language", "ar") || text === t("btn_language", "en") || text.includes("اللغة") || text.includes("Language")) { store.clearState(userId); await showLanguageMenu(api, store, chatId, userId); return; }
   if (text === t("btn_more", "ar") || text === t("btn_more", "en") || text.includes("المزيد") || text.includes("More")) { store.clearState(userId); await showMoreMenu(api, store, chatId, userId); return; }
   if (text === t("btn_orders", "ar") || text === t("btn_orders", "en") || text.includes("المشتريات") || text.includes("طلباتي")) { store.clearState(userId); await showOrders(api, store, chatId, userId); return; }
   if (text === t("btn_statement", "ar") || text === t("btn_statement", "en") || text.includes("كشف حساب")) { store.clearState(userId); await showStatement(api, store, chatId, userId); return; }
-  if (text === t("btn_account", "ar") || text === t("btn_account", "en") || text.includes("الملف الشخصي") || text.includes("حسابي")) { store.clearState(userId); await showAccount(api, store, chatId, userId, from); return; }
-  if (text === t("btn_contact_admin", "ar") || text === t("btn_contact_admin", "en") || text.includes("الدعم الفني") || text.includes("التواصل مع الأدمن")) { store.clearState(userId); await showContactAdmin(api, store, chatId); return; }
   if (text === t("btn_admin_panel", "ar") || text === t("btn_admin_panel", "en")) { store.clearState(userId); await showAdmin(api, store, superAdmins, chatId, userId); return; }
   if (text === t("btn_topup", "ar") || text === t("btn_topup", "en") || text.includes("إضافة رصيد") || text.includes("شحن الرصيد")) {
     store.clearState(userId);
@@ -3777,6 +3783,18 @@ async function poll(api, store, superAdmins) {
   let running = true;
   const timeout = Number(process.env.TELEGRAM_POLL_TIMEOUT || 25);
   log.info("bot", `${brandName()} polling started.`);
+
+  // Register Telegram Bot Menu commands automatically
+  await api.request("setMyCommands", {
+    commands: [
+      { command: "start", description: "🚀 ابدأ البوت" },
+      { command: "menu", description: "🏠 القائمة الرئيسية" },
+      { command: "shop", description: "🛒 المنتجات" },
+      { command: "profile", description: "👤 حسابي" },
+      { command: "wallet", description: "💼 المحفظة" },
+      { command: "support", description: "🆘 الدعم" },
+    ],
+  }).catch(() => {});
 
   const shutdown = (signal) => {
     log.info("bot", `Received ${signal}, shutting down gracefully...`);

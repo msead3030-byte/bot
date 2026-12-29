@@ -1217,7 +1217,7 @@ class StoreService {
 
   listProducts(options = {}) {
     const status = options.status ? cleanText(options.status, 20) : "";
-    const where = status ? "WHERE p.status = ?" : "";
+    const where = status ? "WHERE p.status = ?" : "WHERE p.status != 'archived'";
     const params = status ? [status] : [];
     return this.db.prepare(`
       SELECT p.*,
@@ -1235,7 +1235,7 @@ class StoreService {
       SELECT p.*,
         (SELECT COUNT(*) FROM stock_items s WHERE s.product_id = p.id AND s.status = 'available') AS available_stock
       FROM products p
-      WHERE p.merchant_id = ?
+      WHERE p.merchant_id = ? AND p.status != 'archived'
       ORDER BY p.status ASC, p.created_at DESC
     `).all(safeTelegramId(merchantId, "Merchant ID"));
   }
