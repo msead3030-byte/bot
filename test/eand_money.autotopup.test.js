@@ -233,3 +233,55 @@ test("e& money: Real-world SMS with 'إستلام' and attached 'باسممحم�
   }
 });
 
+test("e& money: Real-world multi-line InstaPay deposit SMS extracts sender_name, avoids 002 phone as trx_id, and allows repeat transfers later", async () => {
+  const { store, cleanup } = fixture();
+  try {
+    const server = new SmsWebhookServer({ store, api: null });
+    store.ensureUser({ id: "6001", first_name: "Mohamed" });
+
+    const realInstaSms = [
+      "تم إيداع مبلغ 50.00 في حسابك بنجاح من رقم حساب 00201021510826 المسجل باسم محمد السيد مصطفي علي",
+      "خبر يثبت",
+      "من etisalat money",
+      "ثبتنالك الرسوم على السحب والتحويل",
+    ].join("\n");
+
+    const parsed = parseSms(realInstaSms);
+    assert.ok(parsed);
+    assert.equal(parsed.amountPiasters, 5000);
+    assert.equal(parsed.senderPhone, "01021510826");
+    assert.equal(parsed.senderName, "محمد السيد مصطفي علي");
+    assert.notEqual(parsed.trxId, "eand_00201021510826");
+
+    // 1. First transfer arrives via webhook
+    const res1 = await server._processSmsText(realInstaSms, null);
+    assert.equal(res1.ok, true);
+    assert.equal(res1.status, "recorded");
+
+    // 2. Immediate retry within seconds is still deduped
+    const resRetry = await server._processSmsText(realInstaSms, null);
+    assert.equal(resRetry.status, "duplicate_ignored");
+
+    // 3. InstaPay topup verifies cleanly by two-word name "محمد السيد"
+    const topup1 = store.createAutoTopup("6001", 5000, "instapay", "01104826670");
+    const claim1 = store.verifyAndClaimInstaPayTopup("6001", topup1.id, "محمد السيد");
+    assert.equal(claim1.ok, true);
+    assert.equal(store.balance("6001"), 5000);
+
+    // 4. Simulate 10 minutes passing -> same customer sends another 50 EGP via InstaPay (identical SMS text)
+    const tenMinAgo = new Date(Date.now() - 10 * 60 * 1000).toISOString();
+    store.db.prepare("UPDATE sms_transfers SET received_at = ?").run(tenMinAgo);
+
+    const res2 = await server._processSmsText(realInstaSms, null);
+    assert.equal(res2.ok, true);
+    assert.equal(res2.status, "recorded");
+
+    const topup2 = store.createAutoTopup("6001", 5000, "instapay", "01104826670");
+    const claim2 = store.verifyAndClaimInstaPayTopup("6001", topup2.id, "محمد السيد");
+    assert.equal(claim2.ok, true);
+    assert.equal(store.balance("6001"), 10000);
+  } finally {
+    cleanup();
+  }
+});
+

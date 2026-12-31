@@ -508,7 +508,14 @@ class StoreService {
     }
 
     if (rawMessage) {
-      const existingMsg = this.db.prepare("SELECT * FROM sms_transfers WHERE raw_message = ?").get(cleanText(rawMessage, 2000));
+      // Only suppress immediate webhook retries (within 2 minutes) so repeat legitimate transfers
+      // of the same amount from the same sender (whose SMS has no balance/ref) are never blocked later.
+      const dedupSince = new Date(Date.now() - 2 * 60 * 1000).toISOString();
+      const existingMsg = this.db.prepare(`
+        SELECT * FROM sms_transfers
+        WHERE raw_message = ? AND received_at >= ?
+        ORDER BY id DESC LIMIT 1
+      `).get(cleanText(rawMessage, 2000), dedupSince);
       if (existingMsg) {
         return { duplicate: true, transfer: existingMsg };
       }

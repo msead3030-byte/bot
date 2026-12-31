@@ -331,8 +331,9 @@ function parseSms(message, options = {}) {
 
     // Pattern B (e& money / Vodafone Cash): "المسجل باسم [NAME]"
     // Note: e& money sometimes joins "باسم" directly to the name without a space (e.g. "المسجل باسممحمد")
+    // and often ends the name with a newline ("\nخبر يثبت") instead of a period.
     if (!senderName) {
-      const registeredName = text.match(/(?:المسجل\s*باسم|(?:المسجل|باسم))\s*([\p{L}\s]{2,50}?)(?=\s+(?:بنجاح|في|محفظ|إلى|الى|لحسابك|عبر|رقم|كود|مرجع|عملية|معاملة|بتاريخ|برقم|successfully)|\.|,|$)/iu);
+      const registeredName = text.match(/(?:المسجل\s*باسم|(?:المسجل|باسم))[ \t]*([\p{L} \t]{2,60}?)(?=[ \t]+(?:بنجاح|في|محفظ|إلى|الى|لحسابك|عبر|رقم|كود|مرجع|عملية|معاملة|بتاريخ|برقم|successfully)|\.|,|\r|\n|$)/iu);
       if (registeredName && !/\d/.test(registeredName[1])) {
         senderName = cleanExtractedName(registeredName[1]);
       }
@@ -340,7 +341,7 @@ function parseSms(message, options = {}) {
 
     // Pattern C: "من [PHONE] بواسطة [NAME]" or "[PHONE] [NAME]"
     if (!senderName) {
-      const nameAfterPhone = text.match(/[0-9+]{10,16}\s+(?:بواسطة|عبر|by)?\s*([\p{L}\s]{2,40}?)(?=\s+(?:بنجاح|في|محفظ|إلى|الى|لحسابك|عبر|رقم|كود|مرجع|عملية|معاملة|بتاريخ|برقم|successfully|to|in|wallet|account|via|ref|trx)|\.|,|$)/iu);
+      const nameAfterPhone = text.match(/[0-9+]{10,16}[ \t]+(?:بواسطة|عبر|by)?[ \t]*([\p{L} \t]{2,40}?)(?=[ \t]+(?:بنجاح|في|محفظ|إلى|الى|لحسابك|عبر|رقم|كود|مرجع|عملية|معاملة|بتاريخ|برقم|successfully|to|in|wallet|account|via|ref|trx)|\.|,|\r|\n|$)/iu);
       if (nameAfterPhone && !/\d/.test(nameAfterPhone[1])) {
         senderName = cleanExtractedName(nameAfterPhone[1]);
       }
@@ -349,7 +350,7 @@ function parseSms(message, options = {}) {
     // Pattern D: General match after "من" / "بواسطة"
     if (!senderName) {
       const generalNameMatch = text.match(
-        /(?:من|بواسطة|from|by)\s+(?:انستاباي\s*(?:بواسطة|\/)?\s*|ipn\s*(?:\/|-)?\s*|حساب\s+بنكي\s*(?:بواسطة|\/)?\s*)?([\p{L}\s]{2,40}?)(?=\s+(?:بنجاح|في|محفظ|إلى|الى|لحسابك|عبر|رقم|كود|مرجع|عملية|معاملة|بتاريخ|برقم|successfully|to|in|wallet|account|via|ref|trx)|\.|,|$)/iu
+        /(?:من|بواسطة|from|by)[ \t]+(?:انستاباي[ \t]*(?:بواسطة|\/)?[ \t]*|ipn[ \t]*(?:\/|-)?[ \t]*|حساب[ \t]+بنكي[ \t]*(?:بواسطة|\/)?[ \t]*)?([\p{L} \t]{2,40}?)(?=[ \t]+(?:بنجاح|في|محفظ|إلى|الى|لحسابك|عبر|رقم|كود|مرجع|عملية|معاملة|بتاريخ|برقم|successfully|to|in|wallet|account|via|ref|trx)|\.|,|\r|\n|$)/iu
       );
       if (generalNameMatch && !/\d/.test(generalNameMatch[1])) {
         senderName = cleanExtractedName(generalNameMatch[1]);
@@ -358,7 +359,7 @@ function parseSms(message, options = {}) {
 
     // Pattern E: "بواسطة [NAME]"
     if (!senderName) {
-      const byMatch = text.match(/(?:بواسطة|by)\s+([\p{L}\s]{2,40}?)(?=\s+(?:بنجاح|في|محفظ|إلى|الى|عبر|رقم|كود|مرجع|عملية|معاملة|بتاريخ|برقم|successfully)|\.|,|$)/iu);
+      const byMatch = text.match(/(?:بواسطة|by)[ \t]+([\p{L} \t]{2,40}?)(?=[ \t]+(?:بنجاح|في|محفظ|إلى|الى|عبر|رقم|كود|مرجع|عملية|معاملة|بتاريخ|برقم|successfully)|\.|,|\r|\n|$)/iu);
       if (byMatch && !/\d/.test(byMatch[1])) {
         senderName = cleanExtractedName(byMatch[1]);
       }
@@ -367,13 +368,14 @@ function parseSms(message, options = {}) {
     if (amountMatch && (senderPhone || senderName)) {
       const amountPiasters = toPiasters(amountMatch[1]);
       let trxId = trxMatch ? trxMatch[1].replace(/[^\w-]/g, "") : "";
+      const normTrx = normalizePhoneNumber(trxId);
 
-      // Safety: NEVER use sender phone or receiver phone as fallback trxId
-      if (!trxId || trxId === senderPhone || trxId === receiverNum) {
+      // Safety: NEVER use sender phone or receiver phone (including 002 / +20 variants) as fallback trxId
+      if (!trxId || trxId === senderPhone || trxId === receiverNum || (normTrx && (normTrx === senderPhone || normTrx === receiverNum))) {
         const numMatches = Array.from(text.matchAll(/\b(\d{5,14})\b/g)).map((m) => m[1]);
         const validNum = numMatches.find((n) => {
           const normN = normalizePhoneNumber(n);
-          return normN !== senderPhone && normN !== receiverNum && !n.startsWith("2025") && !n.startsWith("2026");
+          return normN !== senderPhone && normN !== receiverNum && !n.startsWith("2025") && !n.startsWith("2026") && !n.startsWith("2027");
         });
         trxId = validNum || `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
       }
